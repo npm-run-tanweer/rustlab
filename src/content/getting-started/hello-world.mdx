@@ -1,26 +1,24 @@
-import { Callout } from '@/components/ui/Callout';
-import { CodeBlock } from '@/components/ui/CodeBlock';
-
 # Hello World
 
-Let's write and understand your first Rust program.
+Writing your first Rust program introduces `cargo`, `fn main()`, the `println!` macro, and the difference between expressions and debug vs. release builds.
 
-## Creating the Project
+## Creating and Running a Project
+
+Create a new binary package with Cargo (`Edition 2021` or `2024`):
 
 ```bash
 cargo new hello_world
 cd hello_world
 ```
 
-This creates:
-```
+Generated structure:
+
+```text
 hello_world/
 ├── Cargo.toml
 └── src/
     └── main.rs
 ```
-
-## The Code
 
 Open `src/main.rs`:
 
@@ -36,122 +34,93 @@ Run it:
 cargo run
 ```
 
-Output:
-```
+### Expected Output
+
+```text
    Compiling hello_world v0.1.0 (...)
-    Finished dev [unoptimized + debuginfo] target(s) in 0.50s
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.50s
      Running `target/debug/hello_world`
 Hello, world!
 ```
 
-## Anatomy of a Rust Program
+## Internal Working: Compile vs. Execute
 
-### `fn main() { }`
+Unlike interpreted languages (`python script.py`), `cargo run` executes two separate steps:
 
-The **entry point** of every Rust executable. No parameters, no return value.
+<CompilationPipeline step="cargo-build" />
 
-<Callout type="info" title="No semicolon after closing brace">
-Function definitions don't end with semicolons. Only statements inside do.
+1. `rustc` parses, type-checks, borrow-checks, and emits native machine code linked into `target/debug/hello_world`.
+2. Cargo launches that compiled executable natively.
+
+| Command | Stage Executed | Output Location | When to Use |
+|---------|----------------|-----------------|-------------|
+| `cargo check` | Type & borrow check only | None (no binary linked) | Rapid feedback while typing |
+| `cargo build` | Compile unoptimized + debuginfo | `target/debug/` | Local development & debugging |
+| `cargo build --release` | Compile with LLVM `-O3` optimizations | `target/release/` | Benchmarks & production deploys |
+| `cargo run` | `cargo build` + execute binary | Console stdout | Normal run loop |
+| `cargo test` | Compile & run `#[test]` suite | Test summary | Verification |
+
+<Callout type="tip" title="Use `cargo check` for faster iteration">
+Because LLVM code generation takes most compile time, running `cargo check` catches syntax, type, and borrow errors several times faster than `cargo build`.
 </Callout>
 
-### `println!` — Macro, Not Function
+## `println!` Is a Macro, Not a Function
 
-The `!` means **macro invocation**. Macros expand at compile time.
-
-```rust
-println!("Hello, world!");           // Basic usage
-println!("Hello, {}!", "world");     // With formatting
-println!("{} + {} = {}", 1, 2, 1+2); // Expressions in placeholders
-```
-
-### String Literals
-
-`"Hello, world!"` is a **string slice** (`&str`) — an immutable reference to UTF-8 data stored in the binary.
-
-## Compile vs Run
-
-| Command | Purpose |
-|---------|---------|
-| `cargo build` | Compile only (debug) |
-| `cargo build --release` | Compile optimized |
-| `cargo check` | Type-check only (fastest) |
-| `cargo run` | Build + run |
-| `cargo test` | Build + run tests |
-
-<Callout type="tip" title="Separate compile and run">
-For faster iteration: `cargo check` while coding, `cargo run` when ready to test.
-</Callout>
-
-## Cargo.toml Explained
-
-```toml
-[package]
-name = "hello_world"
-version = "0.1.0"
-edition = "2021"
-
-[dependencies]
-```
-
-- **name**: Package name (kebab-case, used for binary name)
-- **version**: SemVer version
-- **edition**: Rust edition (2015, 2018, 2021, 2024)
-- **dependencies**: External crates
-
-## Experiment: Modify the Output
-
-Try changing the message:
+Notice the `!` suffix on `println!`:
 
 ```rust
 fn main() {
-    println!("Welcome to RustLab!");
-    println!("Learning Rust is fun.");
-    println!("2 + 2 = {}", 2 + 2);
+    let name = "Ferris";
+    println!("Hello, {name}!");          // Named inline formatting (Rust 1.58+)
+    println!("{} + {} = {}", 1, 2, 1 + 2); // Positional arguments verified at compile time
 }
 ```
 
-Run with `cargo run` to see the changes.
+### Expected Output
 
-## Common Errors
-
-### Forgetting the semicolon
-
-```rust
-fn main() {
-    println!("Hello")  // Error: expected `;`
-}
+```text
+Hello, Ferris!
+1 + 2 = 3
 ```
 
-### Mismatched braces
+Because `println!` expands as a hygienic macro during compilation, passing mismatched `{}` placeholders produces a **compile-time error** instead of corrupting format memory at runtime (like C `printf`).
 
-```rust
-fn main() {
-    println!("Hello");
-}  // Missing closing brace for main
-```
+## Common Mistakes
 
-### Using `print!` without newline
+<CodeComparison
+  leftTitle="Format placeholder mismatch"
+  leftCode={`fn main() {
+    println!("Value: {} {}", 42);
+    // error: 2 positional arguments in format string, but there is 1 argument
+}`}
+  rightTitle="Matched format placeholders"
+  rightCode={`fn main() {
+    let val = 42;
+    println!("Value: {val}");
+}`}
+  caption="Rust verifies format strings statically before emitting machine code."
+/>
 
-```rust
-fn main() {
-    print!("Hello");  // No newline, output may not flush
-    print!("World");  // Prints: HelloWorld
-}
-```
+## Practical Exercise
 
-Use `println!` for line output, `print!` for inline.
+In the [Playground](/playground), print a 3-line summary banner showing your favorite number `x`, `x * x`, and `x * x * x` using named formatting `{x}`. Also test removing one argument from `println!("{} {}")` to inspect the compiler error directly.
 
-## Summary
+<KnowledgeCheck
+  question="Which Cargo command verifies types and borrow-checker rules fastest without producing an executable binary?"
+  options={["cargo run", "cargo build --release", "cargo check", "cargo fmt"]}
+  answer={2}
+  explanation="`cargo check` runs parsing, type checking, and borrow checking while skipping final LLVM machine-code generation."
+/>
 
-| Concept | Syntax |
-|---------|--------|
-| Function | `fn name() { }` |
-| Macro | `macro_name!()` |
-| Print line | `println!("text")` |
-| Print (no newline) | `print!("text")` |
-| Format placeholder | `{}` |
-| Comment | `// line` or `/* block */` |
+<KeyTakeaways
+  items={[
+    "Every Rust binary starts execution at `fn main()`.",
+    "`println!` is a macro (`!`) that checks format placeholders at compile time.",
+    "Use `cargo check` while editing and `cargo build --release` for benchmarks."
+  ]}
+/>
 
-## Next Steps
+## Further Learning
 
-Learn about [Cargo](/docs/getting-started/cargo) — Rust's build system and package manager.
+- Next: [Cargo — Build System & Package Manager](/docs/getting-started/cargo)
+- Reference: [std::fmt Formatting Syntax](https://doc.rust-lang.org/std/fmt/)

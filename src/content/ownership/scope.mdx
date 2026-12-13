@@ -1,36 +1,100 @@
-# Variable Scope
+# Variable Scope and RAII Cleanup
 
-A scope is the lexical region within a program where a binding is valid.
+A **scope** is the lexical region within a program (`{ ... }`, function body, loop body, or match arm) where an identifier binding is valid. In Rust, scope drives deterministic resource cleanup (**RAII**: Resource Acquisition Is Initialization).
 
-## Nested Scopes and RAII
+## Lexical Scopes vs. Drop Points
+
+When a binding enters scope, it owns a valid initialized value. When control exits that block—whether normally at `}`, early via `return`, via `?` error propagation, or even during a `panic!` unwind—Rust inserts `Drop::drop` calls automatically for every active owner declared in that block.
+
+<StepByStepExample
+  title="Nested Block Scope & Early Cleanup"
+  codeLines={[
+    "fn main() {",
+    "    let outer = String::from(\"config\");",
+    "    {",
+    "        let inner = String::from(\"temp_token\");",
+    "        println!(\"{outer} / {inner}\");",
+    "    } // `inner` dropped right here!",
+    "    // println!(\"{inner}\"); // E0425: not found in this scope",
+    "    println!(\"Still alive: {outer}\");",
+    "} // `outer` dropped here"
+  ]}
+  steps={[
+    { line: "L2", state: "outer valid", explanation: "`outer` enters `main` scope." },
+    { line: "L4", state: "outer + inner valid", explanation: "`inner` is allocated inside the nested block." },
+    { line: "L6", state: "inner DROPPED", explanation: "Closing brace ends `inner`; its heap buffer frees immediately while `outer` remains alive." },
+    { line: "L9", state: "outer DROPPED", explanation: "End of `main` drops `outer` cleanly." }
+  ]}
+/>
+
+## Internal Working: Dropping Early with `std::mem::drop`
+
+Sometimes you want to release a lock (`MutexGuard`) or close a file *before* the enclosing block's closing `}`. Calling `drop(value)` simply takes `value` by ownership and immediately goes out of scope:
 
 ```rust
+use std::mem::drop;
+
 fn main() {
-    let outer = String::from("outer");
-    {
-        let inner = String::from("inner");
-        println!("{outer} + {inner}");
-    } // inner is dropped here
-    println!("still alive: {outer}");
-} // outer is dropped here
+    let buffer = String::from("temporary large payload");
+    println!("len = {}", buffer.len());
+
+    drop(buffer); // explicitly moves & drops `buffer` right here!
+    // println!("{buffer}"); // compile error E0382: value borrowed after move
+}
 ```
 
 ### Expected Output
 
 ```text
-outer + inner
-still alive: outer
+len = 23
 ```
 
-## Internal Working
-
-Variables are dropped in **reverse order of declaration** (LIFO) at the closing brace `}`. This pattern is called **RAII** (Resource Acquisition Is Initialization) and applies equally to files, sockets, and mutex guards.
+Notice why Rust does **not** let you call `buffer.drop()` directly: calling the destructor method directly would leave `buffer` in scope, causing a double-drop at `}` (`E0040`). `std::mem::drop(buffer)` moves ownership out safely so the compiler marks `buffer` consumed!
 
 ## Common Mistakes
 
-Assuming a value dropped inside an inner block remains reachable outside it.
+<CodeComparison
+  leftTitle="Calling `.drop()` method manually (E0040)"
+  leftCode={`fn main() {
+    let s = String::from("abc");
+    s.drop(); // error[E0040]: explicit use of destructor method
+}`}
+  rightTitle="Using `std::mem::drop(s)` or inner scope"
+  rightCode={`fn main() {
+    let s = String::from("abc");
+    drop(s); // moves ownership into drop() cleanly
+}`}
+  caption="Use `std::mem::drop` (in prelude as `drop`) or a `{ ... }` block to release resources early."
+/>
 
-## Key Takeaways
+## Practical Applications
 
-- Scope boundaries deterministically trigger `Drop`.
-- Inner variables are dropped before outer ones.
+Scoping locks tightly inside `{ let mut data = lock.lock().unwrap(); ... }` avoids holding a mutex across slow network or I/O calls, reducing thread contention dramatically.
+
+## Exercises
+
+In the [Playground](/playground), implement a tiny `struct FileGuard(&'static str)` with `Drop` printing `"Closed <name>"`, then drop one inside an inner `{ ... }` block and another via `drop(...)` to observe exact cleanup order.
+
+<KnowledgeCheck
+  question="Why does Rust reject calling `x.drop()` directly and provide `std::mem::drop(x)` instead?"
+  options={[
+    "Because `x` stays accessible after a method call, which would double-free when the scope ends",
+    "Because `Drop::drop` only works on integers",
+    "Because `x.drop()` allocates new heap memory"
+  ]}
+  answer={0}
+  explanation="`std::mem::drop<T>(_x: T) {}` consumes `x` by value, ensuring the compiler marks `x` moved and never calls `drop` a second time at `}`."
+/>
+
+<KeyTakeaways
+  items={[
+    "Scope exit deterministically runs `Drop` for all non-moved owners in reverse order.",
+    "Even early `return`, `?`, and unwinding panics execute scope cleanup cleanly.",
+    "Use `{ ... }` blocks or `drop(val)` (never `val.drop()`) to free a resource or release a lock early."
+  ]}
+/>
+
+## Further Learning
+
+- Next: [Move Semantics](/docs/ownership/move-semantics)
+- Related: [Mutex and Arc](/docs/concurrency/mutex-arc)

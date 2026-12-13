@@ -1,32 +1,102 @@
-# Clone
+# Explicit Duplication with `Clone`
 
-When you genuinely need two independent owners of heap-allocated data, call `.clone()`.
+While `Copy` performs silent stack-only bitwise duplication, **`Clone`** explicitly creates a **deep, independent copy** of a value—including allocating fresh heap memory when needed (such as for `String`, `Vec<T>`, or nested structs).
 
-## Deep Copying Heap Data
+## Why Rust Requires `.clone()` to Be Explicit
+
+Calling `.clone()` signals visibly in code review: *"This operation may allocate memory or execute custom duplication logic (`O(n)`)."* In performance-critical paths, seeing `.clone()` makes unnecessary heap allocations immediately obvious—and often guides you to borrow (`&T`) instead.
+
+<StackHeapDiagram preset="clone" />
+
+## `Clone::clone` vs `Rc::clone`
+
+- **`String::clone` / `Vec::clone`**: Allocates a brand-new heap buffer and copies every element (`O(n)`). Mutating `s2` never affects `s1`.
+- **`Rc::clone(&rc)` / `Arc::clone(&arc)`**: Increments a reference count (`O(1)`) without duplicating inner data—both handles share the underlying heap block.
+
+## Runnable Example (Rust 2021)
 
 ```rust
+#[derive(Debug, Clone)]
+struct Document {
+    title: String,
+    tags: Vec<String>,
+}
+
 fn main() {
-    let original = String::from("Ferris");
-    let duplicate = original.clone();
-    println!("original = {original}, duplicate = {duplicate}");
+    let draft = Document {
+        title: String::from("Ownership"),
+        tags: vec![String::from("rust")],
+    };
+
+    let mut published = draft.clone();
+    published.title.push_str(" Guide");
+    published.tags.push(String::from("memory"));
+
+    println!("draft     = {draft:?}");
+    println!("published = {published:?}");
 }
 ```
 
 ### Expected Output
 
 ```text
-original = Ferris, duplicate = Ferris
+draft     = Document { title: "Ownership", tags: ["rust"] }
+published = Document { title: "Ownership Guide", tags: ["rust", "memory"] }
 ```
-
-## Internal Working
-
-`.clone()` allocates a fresh heap buffer and copies the underlying data, leaving both `original` and `duplicate` responsible for freeing their own buffers when they leave scope. Because allocations are explicit, expensive copies stand out clearly in code review.
 
 ## Common Mistakes
 
-Overusing `.clone()` before checking whether borrowing (`&T`) solves the problem without allocating.
+- **Overusing `.clone()` to silence every borrow-checker error**: While `.clone()` gets prototypes compiling quickly, ask whether passing `&str` / `&[T]` cleanly avoids allocating altogether!
+- **Calling `x.clone()` when reusing a mutable slot (`clone_from`)**: Inside loops reusing an existing buffer (`dest.clone_from(&src)`), `clone_from` reuses `dest`'s existing heap allocation instead of freeing and reallocating!
 
-## Key Takeaways
+<CodeComparison
+  leftTitle="Unnecessary heap clone just to read length"
+  leftCode={`fn report(s: String) {
+    println!("len = {}", s.len());
+}
+fn main() {
+    let log = String::from("startup ok");
+    report(log.clone()); // needless O(n) allocation!
+}`}
+  rightTitle="Borrow with `&str` — zero allocation"
+  rightCode={`fn report(s: &str) {
+    println!("len = {}", s.len());
+}
+fn main() {
+    let log = String::from("startup ok");
+    report(&log);
+}`}
+  caption="Reach for borrowing (`&`) for read-only access; reach for `.clone()` when two independent mutable owners are genuinely required."
+/>
 
-- `.clone()` makes heap duplication explicit.
-- Prefer borrowing (`&T`) for read-only access and `.clone()` when independent ownership is required.
+## Practical Applications
+
+Use `.clone()` when duplicating configuration structs across worker tasks, taking immutable snapshots of UI/app state, or creating independent mutable drafts from a template.
+
+## Exercises
+
+In the [Playground](/playground), benchmark mentally: compare `s1.clone()` followed by `.push_str("!")` vs borrowing `&s1`. Write a snippet proving modifying `s2 = s1.clone()` leaves `s1` unchanged.
+
+<KnowledgeCheck
+  question="What is true after running `let mut b = a.clone(); b.push('!');` where `a` is a `String`?"
+  options={[
+    "`a` also gets `'!'` appended because they share the same heap buffer",
+    "`a` and `b` own separate heap allocations, so `a` stays completely unchanged",
+    "`a` is marked moved and becomes unusable"
+  ]}
+  answer={1}
+  explanation="`String::clone` performs a deep heap duplication, creating an independent buffer owned by `b`."
+/>
+
+<KeyTakeaways
+  items={[
+    "`.clone()` makes potentially expensive (`O(n)`) deep duplication explicit in source code.",
+    "Derive `#[derive(Clone)]` when every field inside your struct/enum implements `Clone`.",
+    "Prefer borrowing (`&T`) for read-only inspection; use `.clone()` when separate ownership is needed."
+  ]}
+/>
+
+## Further Learning
+
+- Next: [References and Borrowing](/docs/ownership/references)
+- Related: [Rc&lt;T&gt;](/docs/advanced-rust/rc), [Arc&lt;T&gt;](/docs/advanced-rust/arc)

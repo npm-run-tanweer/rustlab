@@ -1,30 +1,64 @@
 # Pattern Matching
 
-`match`, `if let`, and `let ... else` let you destructure enums, tuples, and structs exhaustively.
+Defining rich sum types (`enum`) is only half the story—you also need a safe, ergonomic way to inspect which variant is active and extract its inner payload without accidentally reading uninitialized memory.
 
-## Exhaustive Matching & `if let`
+In Rust, **`match`**, **`if let`**, **`while let`**, and **`let ... else`** provide **exhaustive, compiler-checked destructuring**.
+
+## Introduction: Beyond C `switch` Statements
+
+Unlike C's `switch` (which works only on integers, silently falls through without `break`, and allows forgetting cases), Rust's `match`:
+- Works on enums, structs, tuples, slices, ranges, and literal values.
+- **Never falls through** implicitly.
+- **Must be exhaustive**: failing to handle any possible input value is a compile error (`E0004`).
+- Is an **expression** that evaluates to a value.
+
+Prerequisites before continuing:
+- [Enums](/docs/data-structures/enums)
+- [Control Flow](/docs/fundamentals/control-flow)
+
+---
+
+## Conceptual Explanation
+
+### Exhaustive `match`, Patterns, Guards, and `@` Bindings
 
 ```rust
-enum Status {
-    Ok(u16),
-    Redirect(u16),
-    Error,
+// Rust 2021
+enum Packet {
+    Ping,
+    Status(u16),
+    Data { channel: u8, bytes: usize },
+}
+
+fn classify(pkt: &Packet) -> &'static str {
+    match pkt {
+        Packet::Ping => "heartbeat",
+        Packet::Status(code @ 200..=299) => {
+            println!("  success status {code}");
+            "ok"
+        }
+        Packet::Status(404 | 410) => "missing",
+        Packet::Status(code) if *code >= 500 => "server error",
+        Packet::Status(_) => "other status",
+        Packet::Data { channel: 0, bytes } => {
+            println!("  control channel payload = {bytes}B");
+            "control"
+        }
+        Packet::Data { bytes: 0, .. } => "empty data",
+        Packet::Data { .. } => "payload",
+    }
 }
 
 fn main() {
-    let res = Status::Ok(200);
-    let label = match res {
-        Status::Ok(code) if code == 200 => "OK",
-        Status::Ok(code) | Status::Redirect(code) => {
-            println!("HTTP {code}");
-            "Handled"
-        }
-        Status::Error => "Failed",
-    };
-
-    let maybe_port: Option<u16> = Some(3000);
-    if let Some(p) = maybe_port {
-        println!("label={label}, port={p}");
+    let batch = [
+        Packet::Ping,
+        Packet::Status(201),
+        Packet::Status(404),
+        Packet::Status(503),
+        Packet::Data { channel: 0, bytes: 16 },
+    ];
+    for p in &batch {
+        println!("-> {}", classify(p));
     }
 }
 ```
@@ -32,14 +66,154 @@ fn main() {
 ### Expected Output
 
 ```text
-label=OK, port=3000
+-> heartbeat
+  success status 201
+-> ok
+-> missing
+-> server error
+  control channel payload = 16B
+-> control
 ```
 
-## Internal Working
+### Concise Conditional Patterns: `if let`, `while let`, and `let ... else`
 
-`rustc` statically proves that `match` covers every possible variant and value; forgetting a branch fails compilation rather than falling through silently.
+When you only care about **one** variant (plus an early exit), full `match` boilerplate isn't necessary:
 
-## Key Takeaways
+```rust
+// Rust 2021
+fn process_port(input: Option<&str>) {
+    // `let ... else` binds on success or MUST diverge (`return`/`break`/`panic!`)
+    let Some(raw) = input else {
+        println!("No port configured");
+        return;
+    };
 
-- `match` is exhaustive and returns a value.
-- Use `if let` or `let ... else` when only one pattern matters.
+    if let Ok(port) = raw.parse::<u16>() {
+        println!("Listening on port {port}");
+    } else {
+        println!("Invalid port string: {raw}");
+    }
+}
+
+fn main() {
+    process_port(Some("8080"));
+    process_port(None);
+
+    let mut stack = vec![1, 2, 3];
+    while let Some(top) = stack.pop() {
+        print!("{top} ");
+    }
+    println!();
+}
+```
+
+### Expected Output
+
+```text
+Listening on port 8080
+No port configured
+3 2 1
+```
+
+*(Note: `let ... else` was stabilized in Rust 1.65.)*
+
+---
+
+## Internal Working: Exhaustiveness & Match Ergonomics
+
+1. **Exhaustiveness Checking (`rustc` Pattern Matrix):**
+   The compiler constructs a usefulness/coverage matrix over every variant and sub-pattern. If any combination isn't covered, it reports `E0004: non-exhaustive patterns` and prints an example missing value! (Match guards `if cond` are treated conservatively as possibly false, so a catch-all pattern must still follow guarded arms.)
+2. **Match Ergonomics (Default Binding Modes):**
+   Notice above we matched `pkt: &Packet` with `Packet::Data { bytes, .. }` instead of `&Packet::Data { ref bytes, .. }`: matching a reference automatically shifts the inner binding mode to borrow (`&usize`) rather than trying to move out of `&Packet`.
+3. **Destructuring Moves Non-Copy Fields:**
+   If you match an **owned** enum (`match msg`), binding `Message::Text(s)` **moves** the `String` into `s` unless you explicitly write `ref s` or match `&msg`.
+
+---
+
+## Visual Explanation: Exhaustive Arm Selection
+
+Follow how `match` inspects the discriminant tag and pattern guards top-to-bottom until the first matching arm evaluates:
+
+<ControlFlowDiagram kind="match" />
+
+---
+
+## Common Mistakes
+
+### 1. Non-Exhaustive Patterns (`E0004`)
+
+<CodeComparison
+  leftTitle="Error: Missing Case After Match Guard (E0004)"
+  leftStatus="error"
+  leftCode={`fn grade(score: u8) -> &'static str {
+    match score {
+        s if s >= 90 => "A",
+        s if s < 90 => "B-F",
+    } // E0004: pattern \`_\` not covered
+      // Compiler doesn't analyze arbitrary \`if\` guard math!
+}`}
+  rightTitle="Fixed: Use Range Patterns Directly"
+  rightStatus="ok"
+  rightCode={`fn grade(score: u8) -> &'static str {
+    match score {
+        90..=u8::MAX => "A",
+        0..=89 => "B-F",
+    } // Compiler proves 0..=255 is 100% covered!
+}`}
+  caption="Range patterns (`90..=255`) let the compiler prove exhaustiveness without `_`."
+/>
+
+### 2. Shadowing an Enum Variant or Constant With a Lowercase Variable!
+
+```rust
+const TARGET: i32 = 10;
+let value = 42;
+match value {
+    target => println!("Matched {target}!"), // `target` is a NEW irrefutable variable binding, NOT const TARGET!
+}
+```
+
+**Why it fails silently (compiler warns `non_snake_case` / `unreachable`):** Lowercase identifiers in patterns create **fresh bindings** that match *everything*! Constants must be `UPPER_CASE` (or matched in `if x == target`).
+
+---
+
+## Practical Applications
+
+- **Adding a variant safely across large codebases:** Adding `UiEvent::Touch` immediately highlights every `match` expression in the project that needs updating—impossible to miss at runtime.
+- **Slice pattern parsing:** `match args { ["get", key] => ..., ["set", key, val] => ..., _ => ... }` parses command tokens cleanly in one expression.
+
+---
+
+## Exercises
+
+1. Rewrite a nested `match` unwrapping `Result<Option<i32>, &str>` using a single flat `match` with patterns `Ok(Some(n))`, `Ok(None)`, and `Err(e)`.
+2. Refactor an `if let Some(x) = opt { ... } else { return; }` function to use `let Some(x) = opt else { return; };` to flatten indentation.
+
+<KnowledgeCheck
+  question={"Why does `match code { x if x < 10 => \"low\", x if x >= 10 => \"high\" }` fail to compile without a fallback arm?"}
+  options={[
+    "`if` guards are illegal inside `match` arms",
+    "The compiler does not evaluate arbitrary `if` guard boolean logic for exhaustiveness, so it still sees an unguarded catch-all pattern as missing (`E0004`)",
+    "`i32` can never appear in a `match` expression",
+    "Both arms must return heap-allocated `String`s"
+  ]}
+  answer={1}
+  explanation="Match guards can run arbitrary runtime expressions, so `rustc` assumes any guarded arm might fail to match. Either use range patterns (`..10` and `10..`) or replace the final guard with `_`."
+  conceptLink="/docs/data-structures/option"
+  conceptLabel="Next: Option<T>"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "`match` is exhaustive, does not fall through, and evaluates to a value.",
+    "Use range patterns (`1..=5`), OR-patterns (`A | B`), `@` bindings, `..` field ignores, and `if` guards for expressive destructuring.",
+    "Use `if let`, `while let`, and `let ... else` when matching a single pattern concisely.",
+    "Adding a variant to an enum causes the compiler to flag every incomplete `match` across your codebase."
+  ]}
+/>
+
+**Next:** [`Option<T>`](/docs/data-structures/option) · [Control Flow](/docs/fundamentals/control-flow) · **Reference:** [The Rust Book Ch. 6.2 & Ch. 18](https://doc.rust-lang.org/book/ch06-02-match.html)

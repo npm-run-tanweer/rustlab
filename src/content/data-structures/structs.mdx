@@ -1,39 +1,171 @@
 # Structs
 
-Structs group related fields into named custom types. Rust supports classic named-field structs, tuple structs, and unit-like structs.
+Primitive integers and tuples work for small values, but real software models domain concepts—users, HTTP requests, database rows, coordinates—with named attributes and type guarantees. In Rust, **structs** bind related values together into a single strongly typed product type stored directly inline without heap-indirection overhead by default.
 
-## Defining and Instantiating Structs
+## Introduction: What Is a Struct?
+
+A `struct` defines a custom data type composed of fields:
+
+1. **Classic (named-field) structs:** Clear field names like `name: String` and `port: u16`.
+2. **Tuple structs:** Named wrapper types with positional fields (`struct Color(u8, u8, u8)`), ideal for the **newtype pattern**.
+3. **Unit-like structs:** Zero-byte marker types (`struct Marker;`) used in generics and traits.
+
+Prerequisites before continuing:
+- [Compound Types](/docs/fundamentals/compound-types)
+- [What Is Ownership](/docs/ownership/what-is-ownership)
+
+---
+
+## Conceptual Explanation
+
+### Classic Structs, Shorthand, and Struct Update Syntax
 
 ```rust
+// Rust 2021
 #[derive(Debug)]
-struct CrateInfo {
-    name: String,
-    version: (u8, u8, u8),
+struct ServerConfig {
+    host: String,
+    port: u16,
+    tls_enabled: bool,
 }
 
-struct Color(u8, u8, u8); // tuple struct
+// Tuple struct & unit struct
+struct PixelColor(u8, u8, u8);
+struct Marker;
+
+fn build_config(host: String, port: u16) -> ServerConfig {
+    // Field init shorthand when variable matches field name
+    ServerConfig {
+        host,
+        port,
+        tls_enabled: true,
+    }
+}
 
 fn main() {
-    let pkg = CrateInfo {
-        name: String::from("rustlab"),
-        version: (0, 1, 0),
+    let primary = build_config(String::from("127.0.0.1"), 8080);
+
+    // Struct update syntax (`..primary`) fills remaining fields.
+    // Note: since `host` is a String (non-Copy), assigning a new `host` keeps `primary.host` intact!
+    let staging = ServerConfig {
+        host: String::from("staging.internal"),
+        ..primary
     };
-    let rust_orange = Color(224, 72, 25);
-    println!("{pkg:?}, rgb=({}, {}, {})", rust_orange.0, rust_orange.1, rust_orange.2);
+
+    let orange = PixelColor(224, 72, 25);
+    let _tag = Marker;
+
+    println!("{primary:?}");
+    println!("{staging:?}, rgb=({}, {}, {})", orange.0, orange.1, orange.2);
 }
 ```
 
 ### Expected Output
 
 ```text
-CrateInfo { name: "rustlab", version: (0, 1, 0) }, rgb=(224, 72, 25)
+ServerConfig { host: "127.0.0.1", port: 8080, tls_enabled: true }
+ServerConfig { host: "staging.internal", port: 8080, tls_enabled: true }, rgb=(224, 72, 25)
 ```
 
-## Internal Working
+### Ownership & Partial Moves With Structs
 
-Struct fields are stored inline in memory (potentially reordered by `rustc` for optimal alignment unless `#[repr(C)]` is specified).
+Every field of a struct has independent ownership rules:
+- If a struct owns a `String` field, the struct owns that `String`.
+- With `..other`, any **non-Copy** field actually taken from `other` **moves** out of `other` (partially moving `other`, making `other` as a whole unusable afterward, though remaining `Copy` fields on `other` remain readable).
 
-## Key Takeaways
+---
 
-- Use structs to model domain records with strong types.
-- Use `..other` struct update syntax to reuse remaining fields.
+## Internal Working: Memory Layout & Alignment
+
+How does `rustc` store a struct in memory?
+
+1. **Inline Storage (Zero Wrapper Pointer):** Unlike Java classes or Python objects, structs are **not boxed on the heap** unless you explicitly wrap them in `Box<T>`. A struct variable on the stack holds its fields contiguously right inside the stack frame.
+2. **Compiler Field Reordering (`repr(Rust)`):** Under Rust's default representation (`repr(Rust)`), the compiler **may reorder fields** and insert padding bytes so each field satisfies its hardware alignment requirement while minimizing wasted padding. (If interfacing with C via FFI, opt into `#[repr(C)]` to lock field declaration order—covered in [Struct Layout](/docs/systems-programming/struct-layout).)
+3. **Unit Structs Are Zero-Sized Types (ZSTs):** `std::mem::size_of::<Marker>() == 0`. Unit structs occupy **zero bytes** at runtime.
+
+---
+
+## Visual Explanation: Inline Struct Memory Layout
+
+See how scalar fields and owned container headers sit inline inside a struct frame while heap data lives at the pointer destination:
+
+<DataStructureDiagram kind="struct-layout" />
+
+---
+
+## Common Mistakes
+
+### 1. Using `..other` and Still Reading Moved Non-Copy Fields (`E0382`)
+
+<CodeComparison
+  leftTitle="Error: Partial Move Invalidates `base.host`"
+  leftStatus="error"
+  leftCode={`let base = ServerConfig {
+    host: String::from("localhost"),
+    port: 3000,
+    tls_enabled: false,
+};
+let dev = ServerConfig { port: 3001, ..base };
+// \`base.host\` was MOVED into \`dev\`!
+println!("{base:?}"); // E0382: borrow of partially moved value`}
+  rightTitle="Valid: Provide Fresh String or Clone"
+  rightStatus="ok"
+  rightCode={`let base = ServerConfig {
+    host: String::from("localhost"),
+    port: 3000,
+    tls_enabled: false,
+};
+let dev = ServerConfig {
+    host: base.host.clone(),
+    ..base // Only Copy fields ('port', 'tls_enabled') remain to copy
+};
+println!("base={base:?}\ndev={dev:?}");`}
+  caption="Struct update syntax moves non-Copy fields unless overridden or cloned."
+/>
+
+### 2. Missing `#[derive(Debug)]` When Printing (`E0277`)
+
+Structs do not implement `Debug` or `Display` automatically—you must opt in with `#[derive(Debug)]` (for `{:?}` / `{:#?}`) or implement `std::fmt::Display` manually.
+
+---
+
+## Practical Applications
+
+- **Type-safe units (Newtype pattern):** `struct Seconds(u64); struct Millis(u64);` makes passing milliseconds where seconds are expected a compile error at **zero runtime cost**.
+- **Configuration & DTO modeling:** API payloads, CLI arguments (`clap`), and database records map cleanly onto structs with `#[derive(Debug, Clone, PartialEq)]`.
+
+---
+
+## Exercises
+
+1. Define a tuple struct `struct Celsius(f64);` and `struct Fahrenheit(f64);`, plus a function `to_fahrenheit(c: Celsius) -> Fahrenheit`. Verify passing `Fahrenheit` to `to_fahrenheit` fails at compile time.
+2. Construct a struct containing one `String` and two `u32` fields, use `..other` to copy only the `u32` fields while supplying a new `String`, and verify both instances remain printable.
+
+<KnowledgeCheck
+  question="What happens to memory when you instantiate `let p = Point { x: 3, y: 4 };` inside a function?"
+  options={[
+    "Rust allocates a `Point` object on the heap and puts a reference on the stack",
+    "`x` and `y` are stored inline on the stack (unless moved into a heap container) with no garbage-collector header",
+    "`rustc` always preserves exact field declaration order in RAM regardless of `#[repr]`",
+    "Fields inside structs are implicitly `Copy` even if one field is a `String`"
+  ]}
+  answer={1}
+  explanation="Rust structs are value types stored directly inline (e.g., on the stack frame), without heap allocation or object headers. `Copy` is never automatic—even for structs of integers unless `#[derive(Copy, Clone)]` is specified."
+  conceptLink="/docs/data-structures/methods"
+  conceptLabel="Next: Methods & impl Blocks"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "Structs come in three forms: named-field structs, tuple structs (newtypes), and zero-byte unit structs.",
+    "Fields are stored inline without automatic heap allocation, and `rustc` may reorder default `repr(Rust)` fields to minimize padding.",
+    "Struct update syntax (`..other`) moves non-Copy fields out of `other` if not explicitly overridden.",
+    "Add `#[derive(Debug)]` to inspect structs with `{:?}` and `{:#?}`."
+  ]}
+/>
+
+**Next:** [Methods](/docs/data-structures/methods) · [Struct Layout](/docs/systems-programming/struct-layout) · **Reference:** [The Rust Book Ch. 5](https://doc.rust-lang.org/book/ch05-00-structs.html)

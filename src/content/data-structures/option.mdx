@@ -1,34 +1,173 @@
 # `Option<T>`
 
-Rust has no `null`. Optional or missing values are represented explicitly by `Option<T>` (`Some(T)` or `None`).
+Tony Hoare, inventor of the null reference, famously called it his *"billion-dollar mistake."* When every pointer or object reference can silently be `null`, forgetting a single `null` check crashes production systems or opens security bugs.
 
-## Safe Unwrapping & Combinators
+Rust **has no `null` value**. Instead, the possibility of absence is encoded explicitly into the type system using **`Option<T>`**.
+
+## Introduction: Making Absence Explicit
 
 ```rust
-fn find_user(id: u32) -> Option<&'static str> {
+pub enum Option<T> {
+    None,
+    Some(T),
+}
+```
+
+Because `Option<T>` and `T` are **completely different types**, the compiler **refuses** to let you treat an optional `i32` (`Option<i32>`) as an actual `i32` until you explicitly unpack the `Some` case and decide what happens on `None`.
+
+Prerequisites before continuing:
+- [Enums](/docs/data-structures/enums)
+- [Pattern Matching](/docs/data-structures/pattern-matching)
+
+---
+
+## Conceptual Explanation
+
+### Handling `Option<T>` Without `.unwrap()`
+
+`Option<T>` is in Rust's **prelude**, so `Some` and `None` are available everywhere without importing anything.
+
+```rust
+// Rust 2021
+fn find_username(id: u32) -> Option<&'static str> {
     match id {
         1 => Some("Ferris"),
+        2 => Some("Corro"),
         _ => None,
     }
 }
 
 fn main() {
-    let u1 = find_user(1).unwrap_or("Guest");
-    let u2 = find_user(9).map(|n| n.to_uppercase()).unwrap_or_else(|| "NONE".into());
-    println!("u1={u1}, u2={u2}");
+    // 1. Default fallback value
+    let name1 = find_username(99).unwrap_or("Guest");
+
+    // 2. Transform inner value lazily if Some, compute fallback only on None
+    let shout = find_username(1)
+        .map(|n| n.to_uppercase())
+        .unwrap_or_else(|| String::from("UNKNOWN"));
+
+    // 3. Conditional side effects or early return with `let ... else`
+    let Some(user2) = find_username(2) else {
+        println!("User 2 missing");
+        return;
+    };
+
+    println!("1={name1}, 2={user2}, shout={shout}");
 }
 ```
 
 ### Expected Output
 
 ```text
-u1=Ferris, u2=NONE
+1=Guest, 2=Corro, shout=FERRIS
 ```
 
-## Internal Working
+### Key `Option<T>` Combinators at a Glance
 
-Because `Option<T>` is a distinct type from `T`, the compiler forces every caller to handle the `None` case before accessing the inner `T`.
+| Method | Behavior on `Some(v)` | Behavior on `None` |
+|---|---|---|
+| `.unwrap_or(default)` | Returns `v` (always evaluates `default`) | Returns `default` |
+| `.unwrap_or_else(f)` | Returns `v` (`f` never runs!) | Calls `f()` lazily |
+| `.map(f)` | Returns `Some(f(v))` | Returns `None` |
+| `.and_then(f)` | Calls `f(v)` returning `Option<U>` (flatMap) | Returns `None` |
+| `.ok_or(err)` | Returns `Ok(v)` (`Result<T, E>`) | Returns `Err(err)` |
+| `?` operator | Unwraps `v` inside an `Option`-returning fn | Early-returns `None` |
 
-## Key Takeaways
+---
 
-- Avoid `.unwrap()` in production; prefer `?`, `match`, `unwrap_or`, or `if let`.
+## Internal Working: Niche Optimization & `?` Propagation
+
+1. **Zero Runtime Size Penalty for Non-Null Types:**
+   As covered in [Enums](/docs/data-structures/enums), types with invalid bit patterns (`&T`, `&mut T`, `Box<T>`, `NonZeroU32`, `String`, `Vec<T>`) pack `None` into the unused bit pattern (for example, `0` for pointers or `ptr = 0` inside `String`).
+   So `std::mem::size_of::<Option<String>>() == std::mem::size_of::<String>()` (**24 bytes**, not 32!).
+2. **`?` in `Option`-returning functions:**
+   `let user = find_user(id)?;` desugars cleanly via the `Try` trait into:
+   - if `Some(u)` → evaluate to `u`
+   - if `None` → immediately return `None` from the enclosing function.
+3. **Borrowing vs Moving Inside Combinators (`as_ref`):**
+   Calling `opt.map(...)` moves `opt`! Use `opt.as_ref()` to turn `&Option<T>` into `Option<&T>` so you inspect or transform a borrowed reference without consuming `opt`.
+
+---
+
+## Visual Explanation: Branching on `Some(T)` vs `None`
+
+Inspect the static control-flow split enforced before accessing the inner value `T`:
+
+<ControlFlowDiagram kind="result-option" />
+
+---
+
+## Common Mistakes
+
+### 1. Calling `.unwrap()` or `.expect()` on User/Network Input
+
+```rust
+// Panics and crashes the thread if input is missing or malformed!
+let port: u16 = std::env::var("PORT").ok().and_then(|s| s.parse().ok()).unwrap();
+```
+
+**Rule of thumb:** Reserve `.unwrap()` / `.expect("reason")` for **tests, prototypes, or provable invariants**; use `unwrap_or`, `let ... else`, `?`, or `ok_or` in real application logic.
+
+### 2. Moving Out of `&Option<String>` (`E0507`)
+
+<CodeComparison
+  leftTitle="Error: Calling .unwrap() on &Option<String>"
+  leftStatus="error"
+  leftCode={`fn greet(maybe: &Option<String>) {
+    // Error E0507: cannot move out of \`*maybe\` behind a shared reference
+    let s = maybe.as_ref(); // Wait — calling maybe.unwrap() would try to move!
+}`}
+  rightTitle="Valid: Use .as_deref() or if let"
+  rightStatus="ok"
+  rightCode={`fn greet(maybe: &Option<String>) {
+    // \`as_deref()\` converts \`&Option<String>\` -> \`Option<&str>\` cleanly!
+    match maybe.as_deref() {
+        Some(name) => println!("Hello, {name}!"),
+        None => println!("Hello, guest!"),
+    }
+}`}
+  caption="`.as_ref()` and `.as_deref()` borrow the value inside an `Option` without moving ownership."
+/>
+
+---
+
+## Practical Applications
+
+- **Optional struct fields:** `struct User { bio: Option<String> }` forces UI/API formatters to handle missing bios instead of printing `"null"`.
+- **Safe lookups:** `slice.get(idx)`, `map.get(&key)`, and `iter.next()` all return `Option`, eliminating out-of-bounds null dereferences.
+
+---
+
+## Exercises
+
+1. Write `parse_positive_port(raw: Option<&str>) -> Option<u16>` using `.and_then(...)` and `.filter(|&p| p > 0)` without any `match` blocks.
+2. Convert an `Option<String>` into a borrowed `Option<&str>` inside a function taking `cfg: &Option<String>`, verifying ownership stays in the caller.
+
+<KnowledgeCheck
+  question="What is the return type of `opt.as_deref()` when `opt` has type `&Option<String>`?"
+  options={[
+    "Option<String>",
+    "Option<&String>",
+    "Option<&str>",
+    "&str"
+  ]}
+  answer={2}
+  explanation="`.as_ref()` turns `&Option<String>` into `Option<&String>`, and `.as_deref()` goes one step further through `String: Deref<Target = str>`, yielding `Option<&str>`."
+  conceptLink="/docs/error-handling/result"
+  conceptLabel="Next: Recoverable Errors with Result"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "Rust encodes absence in `Option<T>` (`Some(T)` | `None`) rather than allowing `null` references.",
+    "You cannot mix `Option<T>` and `T` without explicitly handling `None`.",
+    "Use `.unwrap_or`, `.unwrap_or_else`, `.map`, `.and_then`, `.as_deref()`, and `?` instead of panicking with `.unwrap()`.",
+    "`Option<&T>`, `Option<String>`, and `Option<Box<T>>` incur zero extra size via niche optimization."
+  ]}
+/>
+
+**Next:** [Vectors](/docs/data-structures/vectors) · [`Result<T, E>`](/docs/error-handling/result) · **Reference:** [std::option](https://doc.rust-lang.org/std/option/enum.Option.html)

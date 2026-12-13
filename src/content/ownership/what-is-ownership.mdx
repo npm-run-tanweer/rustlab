@@ -1,33 +1,92 @@
 # What Is Ownership?
 
-Ownership is Rust's defining compile-time discipline for managing memory **without a garbage collector** and **without manual `free()` calls**.
+**Ownership** is Rust's foundational discipline for managing heap memory and external resources (files, sockets, locks) **without a garbage collector or manual `free()` calls**. Every value in a Rust program has one single binding responsible for cleaning it up.
 
-## Why Ownership Matters
+## Why Memory Safety Needs Ownership
 
-Every value in Rust has a single owner. When that owner goes out of scope, Rust deterministically runs `Drop` to free its resources.
+- In C/C++, forgetting `free()` leaks memory; calling `free()` twice corrupts the allocator (**double-free**); reading after `free()` causes **use-after-free** vulnerabilities.
+- In GC languages, a runtime collector periodically scans heap objects, adding memory overhead and pause latency.
+
+Rust assigns compile-time **ownership** so the compiler knows *the exact line* where every allocation becomes unreachable and emits `Drop::drop` automatically—zero collector overhead, zero double-frees.
+
+<OwnershipExplorer preset="move-string" />
+
+## Conceptual Model & Internal Working
+
+When you write `let label = String::from("Ferris");`:
+1. The text `"Ferris"` (6 UTF-8 bytes) is allocated on the **heap**.
+2. A 24-byte fat handle `{ ptr, len, cap }` lives on the current **stack frame**, bound to `label`.
+3. `label` is the **sole owner** of that heap buffer. When `label` leaves its scope (unless moved elsewhere), Rust inserts cleanup logic calling `String::drop`.
+
+## Minimal & Practical Example (Rust 2021)
 
 ```rust
+fn take_and_report(payload: String) {
+    println!("Consumed inside helper: {payload}");
+} // `payload` is dropped here!
+
 fn main() {
-    let greeting = String::from("Hello, Ferris!");
-    println!("{greeting}");
-} // greeting is dropped here; heap memory is freed automatically
+    let message = String::from("hello ownership");
+    take_and_report(message); // ownership moves into helper
+    println!("Finished cleanly");
+}
 ```
 
 ### Expected Output
 
 ```text
-Hello, Ferris!
+Consumed inside helper: hello ownership
+Finished cleanly
 ```
-
-## Internal Working
-
-Instead of tracking reference counts at runtime or pausing threads for GC sweeps, `rustc` tracks variable lifetimes statically. At every scope exit, the compiler inserts deterministic destructor calls (`Drop::drop`) for initialized values.
 
 ## Common Mistakes
 
-Expecting variables assigned to another binding to remain usable without cloning or borrowing (covered next in Move Semantics).
+<CodeComparison
+  leftTitle="Using a moved String (E0382)"
+  leftCode={`fn main() {
+    let s1 = String::from("Rust");
+    let s2 = s1;
+    println!("{s1}"); // error[E0382]: borrow of moved value: \`s1\`
+}`}
+  rightTitle="Borrow with `&` when you only want to read"
+  rightCode={`fn main() {
+    let s1 = String::from("Rust");
+    let s2 = &s1;
+    println!("owner={s1}, borrow={s2}");
+}`}
+  caption="Never confuse ownership transfer (`=`) with borrowing (`&`)."
+/>
 
-## Key Takeaways
+## Practical Applications
 
-- Ownership delivers C-level memory efficiency with compile-time safety.
-- Cleanup happens deterministically when the owner leaves scope.
+Ownership makes RAII (Resource Acquisition Is Initialization) universal in Rust: database connections, OS file descriptors (`File`), and mutex locks (`MutexGuard`) automatically close or unlock the moment their owning binding leaves scope—even on early `?` error returns.
+
+## Exercises
+
+In the [Playground](/playground), write a function `append_tag(mut text: String) -> String` that pushes `" [ok]"` and returns the `String`, demonstrating moving ownership in and returning it back to `main`.
+
+<KnowledgeCheck
+  question="When does Rust free the heap memory owned by a local `String` that was never moved elsewhere?"
+  options={[
+    "During the next periodic background garbage-collection sweep",
+    "Deterministically when its owning variable goes out of scope",
+    "Only when the OS terminates the entire process"
+  ]}
+  answer={1}
+  explanation="Rust automatically runs `Drop::drop` deterministically at the closing brace `}` of the owner's scope."
+  conceptLink="/docs/ownership/rules"
+  conceptLabel="Next: Ownership Rules"
+/>
+
+<KeyTakeaways
+  items={[
+    "Ownership ensures every resource has exactly one responsible owner at any time.",
+    "Deallocation is deterministic and checked at compile time—no tracing GC runs.",
+    "Read next: [Ownership Rules](/docs/ownership/rules) and [Stack and Heap](/docs/ownership/stack-heap)."
+  ]}
+/>
+
+## Further Learning
+
+- Next: [Ownership Rules](/docs/ownership/rules)
+- Authoritative source: [The Rust Book — What Is Ownership?](https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html)

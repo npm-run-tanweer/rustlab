@@ -1,38 +1,100 @@
 # Scalar Types
 
-Rust has four primary scalar types representing single values: **integers**, **floating-point numbers**, **booleans**, and **characters**.
+A **scalar type** represents a single value. Rust defines four primary scalar categories: **integers**, **floating-point numbers**, **booleans**, and **characters**. Understanding exact bit widths and overflow rules prevents subtle numeric bugs.
 
-## Examples
+## Scalar Type Classification & Memory Sizes
+
+| Category | Types | Size on Stack | Notes |
+|----------|-------|---------------|-------|
+| Signed Integers | `i8`, `i16`, `i32`, `i64`, `i128`, `isize` | 1–16 bytes (`isize` = ptr width) | Default integer is `i32` |
+| Unsigned Integers | `u8`, `u16`, `u32`, `u64`, `u128`, `usize` | 1–16 bytes (`usize` = ptr width) | Used for indices & lengths |
+| Floating-Point | `f32`, `f64` | 4 bytes, 8 bytes | IEEE-754; default float is `f64` |
+| Boolean | `bool` | 1 byte | Only `true` or `false` (no truthy ints) |
+| Character | `char` | **4 bytes** | Full Unicode Scalar Value (`U+0000..=U+10FFFF`) |
+
+<Callout type="info" title="Why is `char` 4 bytes instead of 1 byte?">
+Unlike C `char` (1 ASCII byte), Rust's `char` stores a 32-bit Unicode Scalar Value so emojis (`🦀`), accented letters, and CJK symbols fit cleanly in a single `char`.
+</Callout>
+
+## Internal Working: Integer Overflow Semantics
+
+What happens if a `u8` (`0..=255`) holds `255` and adds `1`?
+- **Debug builds (`cargo run` / `cargo test`)**: Rust inserts runtime overflow checks and **panics** immediately on overflow.
+- **Release builds (`cargo build --release`)**: Rust performs **two's complement wrapping** (`255 + 1 -> 0`) instead of panicking, avoiding undefined behavior!
+- **Explicit API**: Never rely on release wrapping implicitly—use `.checked_add()`, `.wrapping_add()`, `.saturating_add()`, or `.overflowing_add()`.
+
+## Runnable Examples (Rust 2021)
 
 ```rust
 fn main() {
-    let signed: i32 = -42;
-    let unsigned: u64 = 100_000;
-    let ratio: f64 = 3.14159;
-    let active: bool = true;
+    let hex_byte: u8 = 0xff;
+    let million = 1_000_000_i64; // visual separator `_`
+    let ratio: f64 = 3.5;
+    let ready: bool = true;
     let crab: char = '🦀';
 
-    println!("{signed} | {unsigned} | {ratio:.2} | {active} | {crab}");
+    println!("hex={hex_byte}, safe_add={:?}", hex_byte.checked_add(1));
+    println!("saturating={:?}", hex_byte.saturating_add(10));
+    println!("million={million}, ratio={ratio}, ready={ready}, crab={crab}");
 }
 ```
 
 ### Expected Output
 
 ```text
--42 | 100000 | 3.14 | true | 🦀
+hex=255, safe_add=None
+saturating=255
+million=1000000, ratio=3.5, ready=true, crab=🦀
 ```
-
-## Internal Working
-
-- **Integers**: `i8..i128`, `u8..u128`, plus pointer-sized `isize`/`usize`. In debug builds, Rust inserts integer overflow checks that panic rather than silently wrapping.
-- **Floats**: `f32` and `f64` follow IEEE-754.
-- **`char`**: Always 4 bytes (32-bit Unicode scalar value), unlike C's 1-byte `char`.
 
 ## Common Mistakes
 
-Mixing integer widths without explicit casting (`as` or `TryFrom`): `let sum = 1_i32 + 2_i64;` fails compilation because Rust forbids implicit lossy coercions.
+<CodeComparison
+  leftTitle="Implicit mixed-type arithmetic (E0308 / E0277)"
+  leftCode={`fn main() {
+    let count: u32 = 5;
+    let scale: u64 = 2;
+    let total = count + scale;
+    // error[E0308]: expected \`u32\`, found \`u64\`
+}`}
+  rightTitle="Explicit lossless conversion (`u64::from`)"
+  rightCode={`fn main() {
+    let count: u32 = 5;
+    let scale: u64 = 2;
+    let total = u64::from(count) + scale;
+    println!("total = {total}");
+}`}
+  caption="Rust rejects silent lossy numeric coercions; prefer `From`/`TryFrom` over unchecked `as`."
+/>
 
-## Key Takeaways
+## Practical Applications
 
-- Default integer is `i32`; default float is `f64`.
-- `char` holds any Unicode scalar value in 4 bytes.
+Use `usize` for vector/slice indexing, `u64` or `u128` for byte offsets/timestamps, `checked_*` methods in financial/allocator math, and `TryFrom` when converting untrusted `i64` inputs down to `u16` ports.
+
+## Exercises
+
+Test `[u8::MAX.checked_add(1), u8::MAX.wrapping_add(1), u8::MAX.saturating_add(1)]` in the [Playground](/playground) and compare the three behaviors.
+
+<KnowledgeCheck
+  question="What happens in Rust when an integer overflows in a `--release` build versus a `debug` build (using `+`)?"
+  options={[
+    "Undefined behavior in both builds",
+    "Debug builds panic; release builds perform deterministic two's complement wrapping",
+    "Both builds always saturate at MAX"
+  ]}
+  answer={1}
+  explanation="Rust eliminates C/C++ signed-overflow undefined behavior: debug mode checks & panics, while release mode wraps cleanly unless explicit `checked_`/`saturating_` methods are chosen."
+/>
+
+<KeyTakeaways
+  items={[
+    "Rust defaults integers to `i32`, floats to `f64`, and collection indices to `usize`.",
+    "`char` is a 4-byte Unicode Scalar Value, not a 1-byte ASCII byte.",
+    "Use `.checked_add()`, `.saturating_add()`, or `.wrapping_add()` to state overflow intent explicitly."
+  ]}
+/>
+
+## Further Learning
+
+- Next: [Compound Types](/docs/fundamentals/compound-types)
+- Standard library: [`std::primitive` types](https://doc.rust-lang.org/std/index.html#primitives)

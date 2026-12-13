@@ -1,36 +1,94 @@
-# Compound Types
+# Compound Types (`tuple` and `[T; N]` Array)
 
-Compound types group multiple values into a single type. Rust has two primitive compound types: **tuples** and **arrays**.
+Compound types group multiple values into a single fixed-size stack structure. Rust provides two built-in compound types: **tuples** (mixed types) and **fixed-length arrays** (same type, compile-time length).
 
-## Tuples and Arrays
+## Tuples vs Arrays: Choosing the Right Structure
+
+<DataStructureDiagram kind="array-vs-tuple" />
+
+- **Tuple `(A, B, C)`**: Combines heterogeneous values without naming a `struct`. Destructure with `let (x, y, z) = tup;` or index statically via `tup.0`. The empty tuple `()` is called the **unit type**, representing "no meaningful value" (default return type of statements/procedures).
+- **Array `[T; N]`**: Stores `N` contiguous values of identical type `T` directly on the stack (`[i32; 4] = 16 bytes`). Unlike `Vec<T>`, arrays cannot grow or shrink—prefer `[T; N]` when capacity is statically fixed.
+
+## Internal Working: Contiguous Inline Layout & Bounds Checks
+
+Both tuples and `[T; N]` store elements **inline without heap allocation**.
+- Tuple tuple-field order is chosen by `rustc` (`repr(Rust)`) to minimize padding—you must not rely on field byte offsets matching declaration order unless using a `#[repr(C)]` struct.
+- Array indexing `arr[idx]` checks `idx < arr.len()` at runtime (unless LLVM statically proves bounds, e.g., inside `for x in arr`). Out-of-bounds access panics safely rather than reading arbitrary memory!
+
+## Examples (Rust 2021)
 
 ```rust
-fn main() {
-    // Tuple: fixed length, heterogeneous types
-    let point: (i32, f64, &str) = (10, 2.5, "origin");
-    let (x, y, label) = point;
+fn divide_with_remainder(dividend: i32, divisor: i32) -> (i32, i32) {
+    (dividend / divisor, dividend % divisor)
+}
 
-    // Array: fixed length, homogeneous type, stack-allocated
-    let primes: [i32; 4] = [2, 3, 5, 7];
-    println!("{label}: ({x}, {y}), first prime = {}", primes[0]);
+fn main() {
+    let (quotient, remainder) = divide_with_remainder(17, 5);
+    println!("quotient={quotient}, remainder={remainder}");
+
+    let buffer: [u8; 4] = [0xca, 0xfe, 0xba, 0xbe];
+    let zeros = [0_i32; 5]; // repeat syntax: five 0s on stack
+    println!("first_byte={:#x}, zeros_len={}", buffer[0], zeros.len());
 }
 ```
 
 ### Expected Output
 
 ```text
-origin: (10, 2.5), first prime = 2
+quotient=3, remainder=2
+first_byte=0xca, zeros_len=5
 ```
-
-## Internal Working
-
-Both tuples and fixed-size arrays `[T; N]` live inline on the stack with zero heap allocation. Array indexing performs a bounds check at runtime (panicking cleanly on out-of-bounds access instead of reading arbitrary memory).
 
 ## Common Mistakes
 
-Indexing out of bounds (`primes[10]`) triggers a panic rather than undefined behavior; prefer `.get(index)` which returns `Option<&T>`.
+<CodeComparison
+  leftTitle="Runtime out-of-bounds panic (`arr[idx]`)"
+  leftCode={`fn main() {
+    let items = [10, 20, 30];
+    let idx = 5;
+    println!("{}", items[idx]); // panics: index out of bounds
+}`}
+  rightTitle="Safe checked access with `.get(idx)`"
+  rightCode={`fn main() {
+    let items = [10, 20, 30];
+    match items.get(5) {
+        Some(v) => println!("Found: {v}"),
+        None => println!("Index 5 out of bounds"),
+    }
+}`}
+  caption="When indexing with user/runtime values, prefer `.get(idx)` returning `Option<&T>`."
+/>
 
-## Key Takeaways
+## Practical Applications
 
-- Use tuples for fixed heterogeneous groupings and arrays `[T; N]` for fixed homogeneous buffers.
-- Use `.get()` for bounds-safe indexing.
+Functions return tuples when two paired results are obvious (`split_at` returns `(&[T], &[T])`), while fixed buffers (`[u8; 4096]`, RGB `[u8; 3]`, AES blocks `[u8; 16]`) avoid heap allocator overhead entirely.
+
+## Exercises
+
+Declare `let scores = [88, 92, 79, 95];` in the [Playground](/playground), print `scores.get(2)` and `scores.get(10)`, and return `(min, max)` as a tuple.
+
+<KnowledgeCheck
+  question="Where does `let data: [i32; 4] = [1, 2, 3, 4];` allocate its 4 integers?"
+  options={[
+    "On the heap, just like `Vec<i32>`",
+    "Directly inline on the current stack frame (16 contiguous bytes)",
+    "Inside static read-only memory (`'static`)"
+  ]}
+  answer={1}
+  explanation="Fixed-length arrays `[T; N]` store all `N` elements directly inline without heap pointers; `Vec<T>` is the heap-backed growable alternative."
+  conceptLink="/docs/data-structures/vectors"
+  conceptLabel="Compare with Vec<T>"
+/>
+
+<KeyTakeaways
+  items={[
+    "Tuples hold mixed fixed-order types `(T1, T2)`; `()` is the zero-sized unit return type.",
+    "Arrays `[T; N]` hold `N` elements of one type inline on the stack with bounds checking.",
+    "Use `.get(i)` instead of `[i]` whenever an index comes from runtime input."
+  ]}
+/>
+
+## Further Learning
+
+- Next: [Functions](/docs/fundamentals/functions)
+- Deep dive: [Slices](/docs/ownership/slices) and [Vectors](/docs/data-structures/vectors)

@@ -1,43 +1,105 @@
-# Loops
+# Loops (`loop`, `while`, and `for`)
 
-Rust provides three loop constructs: `loop` (infinite until `break`), `while` (conditional), and `for` (iterator-based).
+Rust offers three loop constructs tailored to different iteration guarantees: unconditional `loop` (can yield a value via `break expr`), condition-driven `while`, and iterator-driven `for`.
 
-## `loop`, `while`, `for`, and Labels
+## Choosing the Right Loop
+
+<ControlFlowDiagram kind="loop-while-for" />
+
+1. **`loop`**: Runs forever until `break`. Ideal for retry loops, event loops, and cases where a loop produces a return value (`let found = loop { ... break val; };`).
+2. **`while cond`**: Runs while `cond` stays `true`. Useful when termination depends on changing external/stateful conditions (`while let Some(item) = stack.pop()`).
+3. **`for item in collection`**: Idiomatic iteration over ranges (`0..5`, `1..=5`) and collections. Prevents out-of-bounds bugs cleanly.
+
+## Internal Working: Desugaring `for` Into `Iterator::next`
+
+Writing `for n in 1..=3` does **not** use index counter arithmetic directly in syntax; `rustc` lowers it cleanly into calling `IntoIterator::into_iter` followed by looping over `Iterator::next()`. Because slice iterators produce references bounded to exact valid memory, LLVM frequently elides per-element bounds checks completely!
+
+## Runnable Examples (Rust 2021)
 
 ```rust
 fn main() {
-    let mut tries = 0;
-    let result = loop {
-        tries += 1;
-        if tries == 3 {
-            break tries * 10;
+    // 1. `loop` returning a computed value via `break expr`
+    let mut attempts = 0;
+    let code = loop {
+        attempts += 1;
+        if attempts == 3 {
+            break attempts * 10;
         }
     };
+    println!("loop break value = {code}");
 
-    let mut total = 0;
-    for n in 1..=4 {
-        total += n;
+    // 2. `for` over exclusive (1..4) and inclusive (1..=3) ranges
+    for i in (1..=3).rev() {
+        print!("{i} ");
     }
+    println!("liftoff!");
 
-    println!("loop result = {result}, sum 1..=4 = {total}");
+    // 3. Loop labels for breaking out of nested loops cleanly
+    'outer: for x in 0..3 {
+        for y in 0..3 {
+            if x + y == 3 {
+                println!("first pair summing to 3: ({x}, {y})");
+                break 'outer;
+            }
+        }
+    }
 }
 ```
 
 ### Expected Output
 
 ```text
-loop result = 30, sum 1..=4 = 10
+loop break value = 30
+3 2 1 liftoff!
+first pair summing to 3: (1, 2)
 ```
-
-## Internal Working
-
-`loop` can return a value via `break value;` and supports loop labels like `'outer: loop { break 'outer; }` for breaking out of nested loops. `for` desugars into `IntoIterator::into_iter`, eliminating manual index bounds checks.
 
 ## Common Mistakes
 
-Using `while idx < arr.len()` when `for item in &arr` is safer, faster (avoids repeated bounds checks), and more idiomatic.
+<CodeComparison
+  leftTitle="Manual `while` index bounds risk"
+  leftCode={`fn main() {
+    let arr = [10, 20, 30];
+    let mut i = 0;
+    while i <= arr.len() { // BUG: panics at i = 3!
+        println!("{}", arr[i]);
+        i += 1;
+    }
+}`}
+  rightTitle="Idiomatic bounds-safe `for` loop"
+  rightCode={`fn main() {
+    let arr = [10, 20, 30];
+    for val in arr {
+        println!("{val}");
+    }
+}`}
+  caption="Prefer `for` over manual `while i < arr.len()` indexing—it is both safer and faster."
+/>
 
-## Key Takeaways
+## Practical Applications
 
-- Prefer `for` over `while` for collections and ranges.
-- Use `loop` when retrying or returning a value via `break`.
+Server accept loops use `loop`, task worker queues use `while let Some(job) = rx.recv()`, and batch pipelines iterate slices with `.iter()` / `.enumerate()`.
+
+## Exercises
+
+In the [Playground](/playground), write a nested loop labeled `'search` over `1..=10` and `1..=10` that finds the first pair whose product equals `42`, returning `(a, b)` via `break 'search`.
+
+<KnowledgeCheck
+  question="Which Rust loop construct can directly evaluate to a value via `break value;` inside `let res = ...`?"
+  options={["`for`", "`while`", "`loop`", "All three"]}
+  answer={2}
+  explanation="Only `loop` guarantees execution reaches a `break` (since `while`/`for` might run 0 iterations), so only `loop` supports returning values with `break expr;`."
+/>
+
+<KeyTakeaways
+  items={[
+    "Prefer `for item in collection` for ranges and slices—it prevents off-by-one panics.",
+    "`loop` can return values directly via `break value;`.",
+    "Use loop labels (`'outer: loop`) to `break` or `continue` enclosing outer loops cleanly."
+  ]}
+/>
+
+## Further Learning
+
+- Next module: [What Is Ownership?](/docs/ownership/what-is-ownership)
+- Deep dive: [Iterators](/docs/advanced-rust/iterators)

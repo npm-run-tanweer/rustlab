@@ -179,4 +179,19 @@ Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser
 
 ## Next Steps
 
-Now that Rust is installed, let's [set up your environment](/docs/getting-started/environment) with VS Code and rust-analyzer.
+<KnowledgeCheck
+  question="What tool installs, updates, and switches between Rust release channels (`stable`, `beta`, `nightly`) and cross-compilation targets?"
+  options={["cargo", "rustfmt", "rustup", "clippy"]}
+  answer={2}
+  explanation="`rustup` is the Rust toolchain multiplexer: it manages compiler toolchains, targets (`rustup target add`), and components (`rustfmt`, `clippy`)."
+/>
+
+<KeyTakeaways
+  items={[
+    "Install Rust through `rustup` from `rust-lang.org/tools/install`.",
+    "Verify `rustc --version`, `cargo --version`, and `rustup --version` cleanly.",
+    "On Windows, ensure Microsoft C++ Build Tools (Desktop development with C++) is installed for the MSVC linker."
+  ]}
+/>
+
+Now that Rust is installed, let's [set up your environment](/docs/getting-started/environment) with VS Code and `rust-analyzer`.

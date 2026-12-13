@@ -1,45 +1,108 @@
 # Functions
 
-Functions are declared with `fn`. Rust is an expression-based language, meaning the final expression without a semicolon becomes the return value.
+Functions break programs into reusable, explicitly typed units declared with `fn`. Rust is primarily an **expression-oriented language**: blocks and functions evaluate to their final expression when you omit the trailing semicolon.
 
-## Parameters, Statements, and Expressions
+## Statements vs. Expressions
+
+- **Statement**: Performs an action and does not return a value (`let x = 5;`). Statements end with `;`.
+- **Expression**: Evaluates to a value (`5 + 6`, `{ let y = 2; y * 3 }`, `if cond { 1 } else { 2 }`).
+- **Rule of Thumb**: Adding `;` at the end of an expression turns it into a statement evaluating to `()` (unit).
+
+## Internal Working: Stack Frames & Explicit Signatures
+
+Why does Rust require explicit `: Type` on every function parameter and non-`()` return type—even though it infers types inside function bodies?
+
+<StepByStepExample
+  title="Call Stack Frame Push, Computation & Return"
+  codeLines={[
+    "fn area(width: u32, height: u32) -> u32 {",
+    "    let base = width * height; // statement",
+    "    base                       // tail expression returned",
+    "}",
+    "fn main() {",
+    "    let rect = area(4, 5);",
+    "    println!(\"rect = {rect}\");",
+    "}"
+  ]}
+  steps={[
+    { line: "L6", state: "main pushes args (4, 5) & calls area", explanation: "Execution jumps to `area` with a new stack frame." },
+    { line: "L2", state: "area::base = 20", explanation: "`let base = ...;` executes as a statement." },
+    { line: "L3", state: "returns u32 = 20 (no semicolon)", explanation: "Tail expression yields `20` and pops `area` stack frame." },
+    { line: "L7", state: "main::rect = 20 -> prints", explanation: "`main` receives `20` into `rect` safely." }
+  ]}
+/>
+
+Explicit module-boundary signatures ensure compiler errors localize cleanly to the caller or callee rather than cascading across files, and keep documentation self-describing.
+
+## Runnable Example (Rust 2021)
 
 ```rust
-fn add_scaled(a: i32, b: i32, scale: i32) -> i32 {
-    let sum = a + b; // statement (ends with ;)
-    sum * scale      // expression (returned implicitly)
+fn clamp_port(port: u16) -> u16 {
+    if port < 1024 {
+        return 1024; // early return uses `return` + optional `;`
+    }
+    port // implicit tail return (no `;`)
 }
 
 fn main() {
-    let block_val = {
-        let base = 4;
-        base * 3
+    let block_sum = {
+        let a = 10;
+        let b = 20;
+        a + b
     };
-    println!("add_scaled = {}, block = {}", add_scaled(2, 3, 4), block_val);
+    println!("port={}, sum={block_sum}", clamp_port(80));
 }
 ```
 
 ### Expected Output
 
 ```text
-add_scaled = 20, block = 12
+port=1024, sum=30
 ```
-
-## Internal Working
-
-Every parameter type and non-`()` return type must be explicitly annotated at function boundaries so `rustc` can type-check callers and callees independently without whole-program type inference.
 
 ## Common Mistakes
 
-Adding a trailing semicolon to the return expression turns it into a `()` statement:
+<CodeComparison
+  leftTitle="Accidental semicolon turns return into `()` (E0308)"
+  leftCode={`fn square(n: i32) -> i32 {
+    n * n;
+    // error[E0308]: expected \`i32\`, found \`()\`
+}`}
+  rightTitle="Omit trailing semicolon for expression return"
+  rightCode={`fn square(n: i32) -> i32 {
+    n * n
+}`}
+  caption="`rustc` even prints a helpful hint: `help: remove this semicolon to return this value`."
+/>
 
-```rust
-fn square(x: i32) -> i32 {
-    x * x; // error[E0308]: expected `i32`, found `()`
-}
-```
+## Practical Applications
 
-## Key Takeaways
+Clear parameter types also express **ownership contracts** at function boundaries (`data: &str` borrows immutably, `buf: &mut Vec<u8>` mutates caller memory, `payload: String` takes ownership).
 
-- Omit the trailing semicolon on the final expression to return it.
-- Explicit parameter and return types keep module interfaces crystal clear.
+## Exercises
+
+Write a function `celsius_to_fahrenheit(c: f64) -> f64` (`c * 1.8 + 32.0`) in the [Playground](/playground) without using the `return` keyword, and verify `0.0 -> 32`, `100.0 -> 212`.
+
+<KnowledgeCheck
+  question="What does adding a semicolon at the end of `{ let x = 3; x + 1; }` change?"
+  options={[
+    "Nothing — Rust ignores trailing semicolons",
+    "It turns the block value from `4` (`i32`) into unit `()`",
+    "It causes a runtime panic"
+  ]}
+  answer={1}
+  explanation="A semicolon terminates a statement, discarding the expression value and causing the block to evaluate to `()`."
+/>
+
+<KeyTakeaways
+  items={[
+    "Function parameters and non-unit return types require explicit type annotations.",
+    "The last expression inside a block or function (without `;`) is implicitly returned.",
+    "Use `return expr;` only for early returns before the end of a function."
+  ]}
+/>
+
+## Further Learning
+
+- Next: [Control Flow](/docs/fundamentals/control-flow)
+- Reference: [The Rust Book — Functions](https://doc.rust-lang.org/book/ch03-03-how-functions-work.html)

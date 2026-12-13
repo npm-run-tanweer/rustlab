@@ -1,41 +1,197 @@
 # Slices
 
-A slice (`&[T]` or `&str`) is a fat-pointer view into a contiguous sequence of elements owned by another structure.
+Suppose you want a function that extracts the first word from a sentence, or calculates the average of the middle half of a sensor reading array. Copying those bytes into a brand-new `String` or `Vec` wastes heap allocations and breaks synchronization if the source changes.
 
-## String and Array Slices
+A **slice** lets you reference a **contiguous sub-sequence** of elements inside an existing `String`, `Vec<T>`, or `[T; N]` array—with **zero heap allocation**.
+
+## Introduction: Non-Owning Contiguous Views
+
+A **slice** is an unsized view type (`str` for UTF-8 bytes, `[T]` for elements of type `T`) that is almost always used behind a reference:
+- `&str` / `&mut str`: string slice (guaranteed valid UTF-8).
+- `&[T]` / `&mut [T]`: general element slice.
+
+Slices are references, so they **do not own** the elements they point to and keep the source container borrowed while active.
+
+Prerequisites before continuing:
+- [References and Borrowing](/docs/ownership/references)
+- [Stack and Heap](/docs/ownership/stack-heap)
+
+---
+
+## Conceptual Explanation
+
+### String Slices (`&str`)
+
+Using range syntax `&s[start..end]` borrows bytes from byte index `start` (inclusive) up to `end` (exclusive):
 
 ```rust
+// Rust 2021
 fn first_word(s: &str) -> &str {
-    match s.find(' ') {
-        Some(idx) => &s[..idx],
-        None => s,
+    for (idx, ch) in s.char_indices() {
+        if ch.is_whitespace() {
+            return &s[..idx];
+        }
     }
+    s
 }
 
 fn main() {
     let sentence = String::from("Rust ownership rules");
     let word = first_word(&sentence);
-    let nums = [10, 20, 30, 40];
-    let middle: &[i32] = &nums[1..3];
-    println!("first word = '{word}', slice = {middle:?}");
+
+    // Works seamlessly on string literals too, because literals ARE `&'static str`
+    let literal_word = first_word("zero allocation");
+
+    println!("word1 = '{word}', word2 = '{literal_word}'");
 }
 ```
 
 ### Expected Output
 
 ```text
-first word = 'Rust', slice = [20, 30]
+word1 = 'Rust', word2 = 'zero'
 ```
 
-## Internal Working
+### Array & Vector Slices (`&[T]`)
 
-A slice borrows a pointer plus element length `(ptr, len)`—16 bytes on 64-bit platforms—with zero heap allocation. Because `&str` and `&[T]` borrow the source container, the borrow checker keeps the container immutable while slices are alive.
+Slices unify fixed arrays (`[T; N]`) and heap vectors (`Vec<T>`) behind one type `&[T]`:
+
+```rust
+// Rust 2021
+fn sum(values: &[i32]) -> i32 {
+    let mut total = 0;
+    for &v in values {
+        total += v;
+    }
+    total
+}
+
+fn main() {
+    let fixed = [10, 20, 30, 40];
+    let dynamic = vec![5, 15, 25, 35];
+
+    println!("middle of array = {}", sum(&fixed[1..3]));
+    println!("full vector     = {}", sum(&dynamic));
+}
+```
+
+### Expected Output
+
+```text
+middle of array = 50
+full vector     = 80
+```
+
+---
+
+## Internal Working: Fat (Wide) Pointers
+
+How does a function taking `values: &[i32]` know when to stop reading if `&[i32]` has no `len` field in an array?
+
+Because **every slice reference is a 2-word fat pointer** `(ptr, len)` on the stack:
+- `ptr`: memory address of the slice's first element (points directly into the source's heap buffer, stack array, or `.rodata` binary segment).
+- `len`: number of elements (or bytes, for `&str`) in the slice window.
+- **Size:** `std::mem::size_of::<&[i32]>()` and `std::mem::size_of::<&str>()` are both **16 bytes** on 64-bit targets (compared to 24 bytes for a `String` or `Vec<T>`, which also store `capacity` and own the allocation).
+
+Because the slice borrows the original container, Rust **prevents modifying or clearing** `sentence` while `word` is still in use—eliminating stale-index bugs!
+
+---
+
+## Visual Explanation: Slice Fat Pointer Into Heap Buffer
+
+Inspect how a `word: &str` slice sits on the stack as `(ptr, len)` pointing into an offset within `sentence`'s heap buffer:
+
+<StackHeapDiagram preset="slice" />
+
+---
+
+## Always Prefer `&str` and `&[T]` in Parameters
+
+<CodeComparison
+  leftTitle="Overly Restrictive Parameter"
+  leftStatus="neutral"
+  leftCode={`fn has_rust(s: &String) -> bool {
+    s.contains("Rust")
+}
+
+// Fails to compile without calling .to_string():
+// has_rust("RustLab");`}
+  rightTitle="Idiomatic Slice Parameter"
+  rightStatus="ok"
+  rightCode={`fn has_rust(s: &str) -> bool {
+    s.contains("Rust")
+}
+
+// Accepts &String (via Deref), &'static str, AND substrings!
+// has_rust(&owned);
+// has_rust("RustLab");`}
+  caption="Taking `&str` (or `&[T]`) accepts both borrowed owned containers and sub-slices."
+/>
+
+---
 
 ## Common Mistakes
 
-Slicing a `String` in the middle of a multi-byte UTF-8 character panics at runtime; use `.char_indices()` or `.split_whitespace()`.
+### 1. Mutating Container While Holding a Slice (`E0502`)
 
-## Key Takeaways
+```rust
+let mut s = String::from("hello world");
+let word = first_word(&s);
+s.clear(); // E0502: cannot borrow `s` as mutable because it is also borrowed as immutable
+println!("word was: {word}");
+```
 
-- Prefer `&str` over `&String` and `&[T]` over `&Vec<T>` in function parameters.
-- Slices borrow portions of data with zero allocations.
+**Why it fails:** `s.clear()` truncates `s` to length 0, which would leave `word` pointing to empty/uninitialized length bytes! Rust catches this at compile time.
+
+### 2. Splitting Multi-Byte UTF-8 Characters (`panic`)
+
+```rust
+let crab = "🦀 Rust"; // '🦀' takes 4 UTF-8 bytes (indices 0..4)
+// let broken = &crab[0..2]; // PANIC at runtime: byte index 2 is not a char boundary!
+let ok = &crab[0..4]; // Valid: slices the complete 4-byte emoji
+```
+
+**Note:** String indexing uses **byte offsets**, not Unicode character counts, because UTF-8 characters vary from 1 to 4 bytes. Use `.get(start..end)` when indices come from untrusted input so invalid boundaries return `None` instead of panicking.
+
+---
+
+## Practical Applications
+
+- **Parsers & tokenizers:** Streaming scanners return slices `&input[start..end]` directly referencing the source file buffer—parsing megabytes without allocating per-token `String`s.
+- **Audio/image DSP:** Mutable slices `&mut [f32]` let parallel workers mutate disjoint chunks via `.chunks_mut(n)`.
+
+---
+
+## Exercises
+
+1. Write `second_word(s: &str) -> Option<&str>` using `s.split_whitespace()` so it safely handles empty strings, one-word strings, and multi-byte UTF-8 emojis.
+2. Print `std::mem::size_of::<&[u8]>()` vs `std::mem::size_of::<Vec<u8>>()` and verify why a slice is smaller.
+
+<KnowledgeCheck
+  question="What is stored on the stack for `let part: &str = &my_string[2..6];`?"
+  options={[
+    "A newly heap-allocated 4-byte copy of the characters",
+    "A fat pointer `(ptr, len)` pointing directly to byte index 2 of `my_string`'s buffer with length 4",
+    "Three machine words `(ptr, len, capacity)`",
+    "A reference count incremented atomically"
+  ]}
+  answer={1}
+  explanation="A `&str` slice is an immutable fat pointer `(ptr, len)` pointing directly into the source string's bytes—no heap allocation and no `capacity` field."
+  conceptLink="/docs/ownership/lifetimes"
+  conceptLabel="Next: Lifetimes"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "Slices (`&str`, `&[T]`) are non-owning fat-pointer views `(ptr, len)` into contiguous elements with zero allocation.",
+    "Holding a slice borrows the parent container, preventing `clear()` or reallocation until the slice ends.",
+    "Always accept `&str` instead of `&String` and `&[T]` instead of `&Vec<T>` in APIs.",
+    "String slices index UTF-8 bytes; use `.char_indices()` or `.get()` to avoid panicking inside multi-byte characters."
+  ]}
+/>
+
+**Next:** [Lifetimes](/docs/ownership/lifetimes) · [Strings](/docs/data-structures/strings) · **Reference:** [The Rust Book Ch. 4.3](https://doc.rust-lang.org/book/ch04-03-slices.html)

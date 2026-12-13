@@ -1,40 +1,92 @@
-# The Copy Trait
+# The `Copy` Trait
 
-Types whose values can be duplicated purely by copying their stack bytes implement the `Copy` marker trait.
+When assigning `let y = x;` for an integer `i32`, `x` remains completely valid afterward—nothing "moved". That happens because `i32` implements the **`Copy`** marker trait.
 
-## Copy vs Move
+## `Copy` vs. Move Semantics
+
+<OwnershipExplorer preset="copy-vs-move" />
+
+- **Copy Types (`Copy`)**: Fixed-size values whose stack representation **is the entire value** (`i32`, `f64`, `bool`, `char`, shared references `&T`, and tuples/arrays/structs composed solely of `Copy` types). Assignment performs a fast bitwise stack copy, leaving both `x` and `y` valid.
+- **Move Types (`!Copy`)**: Types owning heap buffers or external handles (`String`, `Vec<T>`, `Box<T>`, `&mut T`, `File`). Rust forbids `Copy` so ownership remains unique.
+
+## Internal Working: The Exclusive Rule (`Copy` vs `Drop`)
+
+**Strict compiler rule**: A type **cannot** implement both `Copy` and `Drop`.
+Why? Because `Drop` implies the type holds an external resource that must be cleaned up once (`String`'s heap buffer, `File`'s descriptor). Allowing bitwise `Copy` would duplicate that handle silently without updating ownership—violating single-owner memory safety (`E0184`). Note also: `Copy` is a supertrait of `Clone` (`trait Copy: Clone`), so every `Copy` type is automatically `Clone`.
+
+## Deriving `Copy` on Custom Structs (Rust 2021)
 
 ```rust
+#[derive(Debug, Clone, Copy)]
+struct Point {
+    x: f64,
+    y: f64,
+}
+
+fn translate(mut p: Point, dx: f64) -> Point {
+    p.x += dx; // modifies local copy only
+    p
+}
+
 fn main() {
-    let a = 10;
-    let b = a; // a is copied, not moved
-    println!("a = {a}, b = {b}");
-
-    #[derive(Copy, Clone, Debug)]
-    struct Point { x: i32, y: i32 }
-
-    let p1 = Point { x: 1, y: 2 };
-    let p2 = p1;
-    println!("p1 = {p1:?}, p2 = {p2:?}");
+    let origin = Point { x: 0.0, y: 0.0 };
+    let shifted = translate(origin, 5.0);
+    println!("origin={origin:?}, shifted={shifted:?}");
 }
 ```
 
 ### Expected Output
 
 ```text
-a = 10, b = 10
-p1 = Point { x: 1, y: 2 }, p2 = Point { x: 1, y: 2 }
+origin=Point { x: 0.0, y: 0.0 }, shifted=Point { x: 5.0, y: 0.0 }
 ```
-
-## Internal Working
-
-`Copy` is a zero-method marker trait indicating trivial bitwise duplication. Any type that implements `Drop` (such as `String` or `Vec<T>`) **cannot** implement `Copy`, because bitwise copying a destructor-owning handle would cause a double-free.
 
 ## Common Mistakes
 
-Attempting `#[derive(Copy, Clone)]` on a struct containing a `String` fails compilation because `String` does not implement `Copy`.
+<CodeComparison
+  leftTitle="Deriving `Copy` on a struct containing `String` (E0204)"
+  leftCode={`#[derive(Clone, Copy)]
+struct User {
+    name: String, // error[E0204]: the trait \`Copy\` cannot be implemented for this type
+    id: u32,
+}`}
+  rightTitle="Derive `Clone` only when fields own heap data"
+  rightCode={`#[derive(Debug, Clone)]
+struct User {
+    name: String,
+    id: u32,
+}`}
+  caption="A struct can derive `Copy` if and only if every field inside it also implements `Copy`."
+/>
 
-## Key Takeaways
+## Practical Applications
 
-- Primitives (`i32`, `f64`, `bool`, `char`) and shared references `&T` are `Copy`.
-- `Copy` requires `Clone` and is incompatible with `Drop`.
+Implement `Copy` on small value types (`Point`, `Color`, `OrderId(u64)`, `SocketAddr`) so passing them by value to helpers feels frictionless; keep larger multi-kilobyte arrays (`[u8; 4096]`) out of hot `Copy` value-passing paths to avoid excessive stack `memcpy`.
+
+## Exercises
+
+In the [Playground](/playground), create `#[derive(Debug, Clone, Copy)] struct Color { r: u8, g: u8, b: u8 }` and verify you can pass `c` by value twice into a function `print_hex(c: Color)` without `.clone()`.
+
+<KnowledgeCheck
+  question="Why does Rust reject implementing `Copy` on `&mut T` (even though `&T` is `Copy`)?"
+  options={[
+    "Mutable references are larger than immutable references",
+    "Because copying `&mut T` would create two simultaneous mutable aliases, violating Rust's exclusivity guarantee",
+    "Because `&mut T` lives on the heap"
+  ]}
+  answer={1}
+  explanation="Two copies of `&mut T` alive simultaneously would allow unsynchronized aliasing mutation. `&mut T` therefore moves (or reborrows explicitly) rather than implementing `Copy`."
+/>
+
+<KeyTakeaways
+  items={[
+    "`Copy` enables implicit bitwise stack duplication so source bindings stay valid after assignment.",
+    "No type may implement both `Copy` and `Drop`.",
+    "Derive `#[derive(Clone, Copy)]` on small plain-data structs whose fields are all `Copy`."
+  ]}
+/>
+
+## Further Learning
+
+- Next: [Clone](/docs/ownership/clone)
+- Standard library: [`std::marker::Copy`](https://doc.rust-lang.org/std/marker/trait.Copy.html)

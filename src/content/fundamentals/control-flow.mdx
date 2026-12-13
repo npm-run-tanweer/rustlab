@@ -1,42 +1,101 @@
-# Control Flow
+# Control Flow (`if`, `else`, and `match`)
 
-`if`, `else if`, and `else` control branching in Rust—and because `if` is an **expression**, it can yield values directly.
+Control flow directs which branch executes based on boolean conditions (`if / else`) or structured patterns (`match`). In Rust, **both `if` and `match` are expressions**—they can evaluate directly to a value and bind to `let`.
 
-## `if` as an Expression
+## `if / else` Without Implicit Truthiness
+
+Conditions in `if` **must** strictly evaluate to `bool` (`true` or `false`). Rust rejects integers (`if 1`) or pointers (`if ptr`) with `E0308` rather than silently coercing non-booleans.
+
+<ControlFlowDiagram kind="if-else" />
+
+## Exhaustive `match` Expressions
+
+Unlike C/Java `switch` statements (which allow forgotten cases or accidental fallthrough), Rust `match` requires **exhaustive handling** of every possible value and executes only the first matching arm.
+
+<ControlFlowDiagram kind="match" />
+
+## Runnable Examples (Rust 2021)
 
 ```rust
-fn classify(temp_c: i32) -> &'static str {
-    if temp_c < 0 {
-        "freezing"
-    } else if temp_c < 25 {
-        "mild"
-    } else {
-        "warm"
+fn describe_status(code: u16) -> &'static str {
+    // Using `if` directly inside `let`
+    let tier = if code < 400 { "normal" } else { "attention" };
+    println!("tier = {tier}");
+
+    // Exhaustive `match` with ranges and wildcard fallback `_`
+    match code {
+        200..=299 => "success",
+        404 => "not found",
+        500..=599 => "server error",
+        _ => "other status",
     }
 }
 
 fn main() {
-    let score = 88;
-    let passed = if score >= 60 { true } else { false };
-    println!("Weather: {}, passed: {passed}", classify(18));
+    println!("200 -> {}", describe_status(200));
+    println!("503 -> {}", describe_status(503));
 }
 ```
 
 ### Expected Output
 
 ```text
-Weather: mild, passed: true
+tier = normal
+200 -> success
+tier = attention
+503 -> server error
 ```
 
-## Internal Working
+## Internal Working: Branch Type Unification & Exhaustiveness Checking
 
-When `if` produces a value, every branch must evaluate to the same type so the compiler can assign a single static type to the expression. Conditions must strictly be `bool`—Rust does not coerce integers or strings to truthy/falsy values.
+During type checking (`HIR`), `rustc` unifies the return types of every branch in `if / else` and every arm in `match`. During exhaustiveness analysis, it verifies that the union of patterns covers the full value domain of the scrutinee (`bool`, `u16`, `enum`), emitting jump tables or decision trees without unintended fallthrough.
 
 ## Common Mistakes
 
-Writing `if count { ... }` instead of `if count != 0 { ... }` fails with `expected bool, found integer`.
+<CodeComparison
+  leftTitle="Incompatible `if / else` branch types (E0308)"
+  leftCode={`fn main() {
+    let ok = true;
+    let val = if ok { 5 } else { "five" };
+    // error[E0308]: \`if\` and \`else\` have incompatible types
+}`}
+  rightTitle="Unified branch types (plus non-bool fix)"
+  rightCode={`fn main() {
+    let ok = true;
+    let val = if ok { "5" } else { "five" };
+    println!("val = {val}");
+}`}
+  caption="When binding `if` or `match` to `let`, every branch must yield the exact same type."
+/>
 
-## Key Takeaways
+## Practical Applications
 
-- `if` conditions must evaluate to `bool`.
-- All branches of an `if` expression must return the same type.
+Exhaustive `match` is pervasive in HTTP routers, CLI subcommand dispatch, state-machine parsers, and error handling (`Result`/`Option`)—whenever you add a new variant to an enum, the compiler highlights every `match` site that needs updating.
+
+## Exercises
+
+Use `match` in the [Playground](/playground) to classify an `i32` temperature: `< 0` (`"freezing"`), `0..=25` (`"mild"`), and anything higher using an explicit pattern guard (`n if n > 25`).
+
+<KnowledgeCheck
+  question={"Does Rust allow `let n = 1; if n { println!(\"yes\"); }`?"}
+  options={[
+    "Yes — any non-zero integer is truthy",
+    "No — `if` strictly requires a `bool` expression (`n != 0`)",
+    "Yes — inside unsafe blocks only"
+  ]}
+  answer={1}
+  explanation="Rust deliberately forbids implicit truthy/falsy conversions to eliminate `if (x = 5)` bugs. Write `if n != 0` explicitly."
+/>
+
+<KeyTakeaways
+  items={[
+    "`if` conditions must evaluate strictly to `bool`.",
+    "Both `if` and `match` are expressions whose branches must evaluate to the same type when assigned.",
+    "`match` enforces exhaustiveness at compile time with zero implicit fallthrough."
+  ]}
+/>
+
+## Further Learning
+
+- Next: [Loops](/docs/fundamentals/loops)
+- Deep dive: [Pattern Matching](/docs/data-structures/pattern-matching)

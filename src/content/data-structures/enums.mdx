@@ -1,41 +1,194 @@
 # Enums
 
-Rust enums are **algebraic sum types**: each variant can carry distinct payloads, modeling states that are mutually exclusive.
+Structs model **AND** relationships (*a User has a name AND an email AND an age*). **Enums** in Rust model **OR** relationships (*an IP address is EITHER v4 OR v6; a message is EITHER text OR resize dimensions OR quit*).
 
-## Variants with Payloads
+Unlike C/Java enums that are mostly glorified integer constants, Rust enums are **algebraic sum types (tagged unions)**: each variant can store completely different data types and payloads safely!
+
+## Introduction: Making Illegal States Unrepresentable
+
+Suppose you represent a network task state with a struct:
+```rust
+struct TaskState {
+    is_finished: bool,
+    result_bytes: Vec<u8>,
+    error_message: String, // What if is_finished == false, OR both are populated?!
+}
+```
+This struct allows impossible combinations. A Rust `enum` makes each state mutually exclusive at the type level:
 
 ```rust
-enum Event {
-    KeyPress(char),
-    Resize { width: u32, height: u32 },
-    Quit,
+enum TaskState {
+    Pending,
+    Succeeded(Vec<u8>),
+    Failed { code: u16, reason: String },
+}
+```
+
+Prerequisites before continuing:
+- [Structs](/docs/data-structures/structs)
+- [Methods](/docs/data-structures/methods)
+
+---
+
+## Conceptual Explanation
+
+### Defining Variants With Varied Payloads & `impl` Methods
+
+```rust
+// Rust 2021
+#[derive(Debug)]
+enum UiEvent {
+    Quit,                         // Unit variant (no data)
+    Move { x: i32, y: i32 },      // Struct-like named fields
+    Write(String),                // Tuple variant
+    ChangeColor(u8, u8, u8),      // Multi-field tuple variant
 }
 
-fn describe(ev: &Event) {
-    match ev {
-        Event::KeyPress(ch) => println!("Pressed '{ch}'"),
-        Event::Resize { width, height } => println!("Resized to {width}x{height}"),
-        Event::Quit => println!("Quit requested"),
+impl UiEvent {
+    fn summary(&self) -> String {
+        match self {
+            UiEvent::Quit => String::from("quit"),
+            UiEvent::Move { x, y } => format!("move to ({x}, {y})"),
+            UiEvent::Write(text) => format!("write '{text}'"),
+            UiEvent::ChangeColor(r, g, b) => format!("color #{r:02x}{g:02x}{b:02x}"),
+        }
     }
 }
 
 fn main() {
-    describe(&Event::Resize { width: 1120, height: 640 });
-    describe(&Event::KeyPress('r'));
+    let events = [
+        UiEvent::Move { x: 12, y: -4 },
+        UiEvent::Write(String::from("Ferris")),
+        UiEvent::ChangeColor(224, 72, 25),
+        UiEvent::Quit,
+    ];
+
+    for ev in &events {
+        println!("{}", ev.summary());
+    }
 }
 ```
 
 ### Expected Output
 
 ```text
-Resized to 1120x640
-Pressed 'r'
+move to (12, -4)
+write 'Ferris'
+color #e04819
+quit
 ```
 
-## Internal Working
+Notice that `UiEvent` is **one single type**, so all four completely different variants sit together cleanly inside `[UiEvent; 4]` or `Vec<UiEvent>`!
 
-In memory, an enum occupies the size of its largest variant plus a small discriminant tag (often optimized away via niche optimization, like `Option<&T>` fitting in a single pointer).
+---
 
-## Key Takeaways
+## Internal Working: Tagged Unions & Niche Optimization
 
-- Enums encode illegal states out of existence at the type level.
+How much memory does an `enum` occupy?
+
+1. **Tag (Discriminant) + Largest Payload:**
+   An enum stores a small integer tag (**discriminant**) identifying which variant is active, alongside enough bytes for the **largest variant** (aligned appropriately). You never access the wrong variant's bytes safely because `match` enforces checking the tag first.
+2. **Niche Optimization (Zero-Overhead Tags!):**
+   `rustc` inspects unused bit patterns ("niches") inside payload types to pack the discriminant **for free**:
+   - A reference `&T` or `NonNull<T>` can **never be address `0` (null)** in safe Rust.
+   - Therefore `Option<&T>` uses bit pattern `0` to represent `None`, and valid non-zero pointers to represent `Some(&T)`!
+   - Result: `std::mem::size_of::<Option<&i32>>() == std::mem::size_of::<&i32>()` (8 bytes on 64-bit targets—zero extra tag byte!).
+   - Similarly, `bool` only uses `0` and `1`, leaving `2..=255` as niches for enclosing enums.
+
+*(Note: Niche layout optimizations are guaranteed for specific FFI cases like `Option<NonNull<T>>` / `Option<&T>`, while arbitrary `repr(Rust)` enum layouts may optimize further across compiler versions.)*
+
+---
+
+## Visual Explanation: Discriminant Tag vs. Niche Optimization
+
+Compare a standard tagged enum layout against niche-packed `Option<&T>` (and nested `Option<Box<T>>`):
+
+<DataStructureDiagram kind="enum-niche" />
+
+---
+
+## C-Style Enums With Explicit Discriminants
+
+If you need raw numeric codes (for wire protocols or bitflags), assign integer discriminants directly:
+
+```rust
+// Rust 2021
+#[repr(u16)]
+#[derive(Debug, Copy, Clone)]
+enum HttpCode {
+    Ok = 200,
+    NotFound = 404,
+    ServerError = 500,
+}
+
+fn main() {
+    let code = HttpCode::NotFound;
+    println!("{code:?} = {}", code as u16);
+}
+```
+
+### Expected Output
+
+```text
+NotFound = 404
+```
+
+---
+
+## Common Mistakes
+
+### 1. Comparing Enums Without `#[derive(PartialEq)]` (`E0369`)
+
+```rust
+enum Mode { Fast, Safe }
+// if mode == Mode::Fast { ... } // E0369: binary operation `==` cannot be applied to type `Mode`
+```
+
+**Fix:** Add `#[derive(PartialEq, Eq)]` (or use `matches!(mode, Mode::Fast)`).
+
+### 2. Forgetting Each Variant Name Isn't a Standalone Type
+
+`UiEvent::Write` is a variant of type `UiEvent`, **not** its own separate type (`fn take(w: UiEvent::Write)` fails to compile). Functions accept `UiEvent` (or extract the inner `String` via a `match`).
+
+---
+
+## Practical Applications
+
+- **Error handling & absence:** Rust's entire [`Option<T>`](/docs/data-structures/option) and [`Result<T, E>`](/docs/error-handling/result) systems are ordinary standard-library enums—not special compiler keywords!
+- **ASTs, protocols & state machines:** Compilers, parsers, network packets (`enum Packet { Syn, Ack(u32), Data(Vec<u8>) }`), and Redux-style UI actions use enums extensively.
+
+---
+
+## Exercises
+
+1. Model a `Payment` enum with variants `Cash(u32)`, `Card { last4: [char; 4], auth_code: String }`, and `WireTransfer(String)`, then implement `fn amount_label(&self) -> String`.
+2. Print `std::mem::size_of::<Option<&String>>()` vs `std::mem::size_of::<&String>()` and confirm both equal 8 bytes on 64-bit platforms due to niche optimization.
+
+<KnowledgeCheck
+  question="Why is `std::mem::size_of::<Option<&u64>>()` equal to 8 bytes (on a 64-bit system) instead of 16 bytes?"
+  options={[
+    "`Option` stores its tag in global thread-local memory",
+    "Because a valid Rust `&u64` reference is guaranteed non-null, `rustc` uses the unused `0` bit pattern (a niche) to encode `None` with zero tag overhead",
+    "References in Rust are 4 bytes instead of 8 bytes",
+    "`Option` only works on integers without allocating a tag"
+  ]}
+  answer={1}
+  explanation="Since `&T`, `Box<T>`, and `NonNull<T>` can never be 0 in safe Rust, the compiler packs `None` directly into the null bit pattern—known as niche optimization."
+  conceptLink="/docs/data-structures/pattern-matching"
+  conceptLabel="Next: Pattern Matching"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "Rust enums are tagged unions (sum types) capable of storing unit, tuple, or struct payloads per variant.",
+    "Enums make invalid combinations of state unrepresentable at the type level.",
+    "Niche optimization eliminates tag overhead for types with invalid bit patterns like `Option<&T>` and `Option<Box<T>>`.",
+    "`Option<T>` and `Result<T, E>` are standard enums, not special language primitives."
+  ]}
+/>
+
+**Next:** [Pattern Matching](/docs/data-structures/pattern-matching) · [Enum Layout Optimization](/docs/systems-programming/enum-layout) · **Reference:** [The Rust Book Ch. 6.1](https://doc.rust-lang.org/book/ch06-01-defining-an-enum.html)

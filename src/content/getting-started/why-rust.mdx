@@ -1,115 +1,109 @@
 # Why Rust?
 
-Understanding *why* Rust exists helps you appreciate *how* it works.
+Understanding *why* Rust exists—and what guarantees the compiler enforces—makes its stricter rules feel purposeful rather than arbitrary.
 
-## The Problem Space
+## The Systems Trade-Off
 
-Systems programming has historically meant choosing between:
+| Language | Memory Safety | Performance | Concurrency Guarantee |
+|----------|---------------|-------------|-----------------------|
+| C / C++ | ❌ Manual pointers & frees | ✅ Native machine code | ❌ Data races compile cleanly |
+| Java / C# | ✅ Tracing garbage collector | ⚠️ GC pause & heap overhead | ⚠️ Runtime locks required |
+| Go | ✅ Tracing garbage collector | ⚠️ Escape analysis + GC cycles | ⚠️ Goroutine data races fail only at runtime (`-race`) |
+| Rust | ✅ Compile-time ownership | ✅ Native machine code | ✅ Data races rejected at compile time |
 
-| Language | Memory Safety | Performance | Concurrency |
-|----------|---------------|-------------|-------------|
-| C/C++ | ❌ Manual | ✅ Native | ❌ Data races |
-| Java/C# | ✅ GC | ⚠️ Runtime overhead | ⚠️ GC pauses |
-| Go | ✅ GC | ⚠️ Runtime overhead | ✅ Goroutines |
-| Rust | ✅ Compile-time | ✅ Native | ✅ Fearless |
+## What Happens Internally Without GC
 
-## Memory Safety Without Garbage Collection
+In Rust, values have a single deterministic owner. When ownership moves or leaves scope, the compiler emits `Drop::drop` automatically—no stop-the-world collector scans heap objects.
 
-Rust's key innovation: **ownership system enforced at compile time**.
+<StackHeapDiagram preset="move" />
 
-```rust
-fn main() {
+<CodeComparison
+  leftTitle="Rejected at compile time (E0382)"
+  leftCode={`fn main() {
     let s1 = String::from("hello");
-    let s2 = s1;        // Ownership MOVED to s2
-    // println!("{}", s1);  // ❌ Compile error: value borrowed here after move
-    println!("{}", s2);  // ✅ Works fine
-}
-```
-
-No runtime cost. No garbage collector. The compiler proves memory safety.
+    let s2 = s1;
+    println!("{s1}"); // E0382: borrow of moved value
+}`}
+  rightTitle="Fixed via borrowing (&str)"
+  rightCode={`fn main() {
+    let s1 = String::from("hello");
+    let s2 = &s1; // borrows without moving
+    println!("{s1} == {s2}");
+}`}
+  caption="Comparing C++ double-free risk vs. Rust's compile-time move verification."
+/>
 
 ## Fearless Concurrency
 
-Data races are **compile errors**, not runtime bugs.
+Sending mutable state carelessly between threads triggers compile-time marker-trait checks (`Send` and `Sync`). Compare safe shared mutation with `Arc<Mutex<T>>`:
 
 ```rust
-use std::thread;
 use std::sync::{Arc, Mutex};
+use std::thread;
 
 fn main() {
     let counter = Arc::new(Mutex::new(0));
-    let mut handles = vec![];
+    let mut handles = Vec::new();
 
-    for _ in 0..10 {
-        let counter = Arc::clone(&counter);
-        let handle = thread::spawn(move || {
-            let mut num = counter.lock().unwrap();
-            *num += 1;
-        });
-        handles.push(handle);
+    for _ in 0..4 {
+        let shared = Arc::clone(&counter);
+        handles.push(thread::spawn(move || {
+            let mut guard = shared.lock().unwrap();
+            *guard += 1;
+        }));
     }
 
-    for handle in handles {
-        handle.join().unwrap();
+    for h in handles {
+        h.join().unwrap();
     }
 
-    println!("Result: {}", *counter.lock().unwrap());  // Always 10
+    println!("Result = {}", *counter.lock().unwrap());
 }
 ```
 
-The type system prevents:
-- Accessing data without holding the lock
-- Sending non-`Send` types between threads
-- Sharing non-`Sync` types across threads
+### Expected Output
 
-## Zero-Cost Abstractions
-
-> "What you don't use, you don't pay for. And further: What you do use, you couldn't hand code any better." — Bjarne Stroustrup
-
-Rust's abstractions compile away:
-
-```rust
-// High-level iterator code
-let sum: i32 = (1..=100).filter(|x| x % 2 == 0).sum();
-
-// Compiles to essentially this assembly:
-// mov eax, 2550
-// ret
+```text
+Result = 4
 ```
 
-## Real-World Impact
-
-### Firefox Quantum
-Mozilla replaced C++ CSS engine with Rust (Stylo):
-- **2x faster** page loads
-- **Zero** security-critical bugs in Rust code
-- Parallel styling across all CPU cores
-
-### Discord
-Moved Go services to Rust:
-- **10x latency reduction** (ms → μs)
-- Eliminated GC pauses during voice processing
-- Reduced memory usage by 90%
-
-### Cloudflare
-Workers runtime in Rust:
-- Sub-millisecond cold starts
-- Handles millions of requests/second
-- Memory safe by construction
-
-## When NOT to Use Rust
-
-- **Rapid prototyping** → Python, JavaScript
-- **Simple CRUD apps** → Go, Node.js, Rails
-- **Team with no systems experience** → Steep learning curve
-- **Heavy GUI apps** → Ecosystem still maturing
+<ConcurrencyDiagram kind="arc-mutex" />
 
 ## The Learning Curve
 
 <LearningCurveChart />
 
-Rust requires upfront investment. The payoff: **correctness by default**.
+Rust requires upfront discipline around ownership, borrowing, and explicit error types (`Result<T, E>`). Once your mental model aligns with the borrow checker, refactoring large multi-threaded codebases becomes dramatically safer.
 
-## Next: Installation
+## Real-World Applications
 
-Let's [install Rust](/docs/getting-started/installation) and verify your setup.
+- **High-throughput proxies & runtimes**: Tokio, Pingora, Hyper
+- **CLI & developer tooling**: `ripgrep`, `fd`, `uv`, `ruff`, `swc`, `Turbopack`
+- **Database & storage engines**: TiKV, RisingWave, LanceDB, InfluxDB 3.0
+
+<KnowledgeCheck
+  question="Why does Rust reject using `s1` after `let s2 = s1;` for a `String`?"
+  options={[
+    "Strings are immutable and can never be assigned twice",
+    "Moving ownership to `s2` prevents two variables from freeing the same heap buffer when leaving scope",
+    "Because stack variables expire after one expression"
+  ]}
+  answer={1}
+  explanation="If both `s1` and `s2` freed the heap pointer on scope exit, it would corrupt the allocator (`double-free`). Moving marks `s1` uninitialized in the compiler."
+  conceptLink="/docs/ownership/move-semantics"
+  conceptLabel="Deep dive: Move Semantics"
+/>
+
+<KeyTakeaways
+  items={[
+    "Rust shifts memory bugs and data races from runtime crashes to compile-time diagnostics.",
+    "No background garbage collector runs—deallocation is deterministic at scope exit.",
+    "The steeper early ramp rewards teams with confident, race-free refactoring."
+  ]}
+/>
+
+## Further Learning
+
+- Next: [Installation](/docs/getting-started/installation)
+- Deep dive: [What Is Ownership?](/docs/ownership/what-is-ownership)
+- External: [Official Rust Why Rust?](https://rust-lang.org/), [Brown Interactive Rust Book](https://rust-book.cs.brown.edu/)

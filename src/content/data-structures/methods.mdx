@@ -1,46 +1,207 @@
 # Methods
 
-Methods are functions defined within an `impl` block associated with a struct or enum.
+Structs define *data*; **`impl` blocks** attach *behavior* directly to structs and enums. Organizing functions as methods makes APIs discoverable, enforces invariants close to the data, and integrates cleanly with Rust's ownership rules via `self`, `&self`, and `&mut self`.
 
-## `&self`, `&mut self`, and Associated Functions
+## Introduction: Methods vs. Associated Functions
+
+Inside an `impl MyType { ... }` block, functions fall into two categories:
+
+1. **Methods:** Take `self` (in one of its forms: `self`, `&self`, `&mut self`) as their first parameter and are called using dot syntax (`value.method()`).
+2. **Associated Functions:** Do *not* take `self` (like `MyType::new(...)` or `String::from(...)`) and are called with path syntax `::`.
+
+Prerequisites before continuing:
+- [Structs](/docs/data-structures/structs)
+- [References and Borrowing](/docs/ownership/references)
+- [Mutable References](/docs/ownership/mutable-references)
+
+---
+
+## Conceptual Explanation
+
+### Choosing Between `&self`, `&mut self`, and `self`
 
 ```rust
-struct Counter {
-    value: u32,
+// Rust 2021
+#[derive(Debug)]
+struct Buffer {
+    data: Vec<u8>,
 }
 
-impl Counter {
-    fn new(start: u32) -> Self {
-        Self { value: start }
+impl Buffer {
+    // Associated function (constructor pattern)
+    fn with_capacity(cap: usize) -> Self {
+        Self {
+            data: Vec::with_capacity(cap),
+        }
     }
 
-    fn increment(&mut self) {
-        self.value += 1;
+    // Shared borrow: reads state without changing it
+    fn len(&self) -> usize {
+        self.data.len()
     }
 
-    fn get(&self) -> u32 {
-        self.value
+    // Exclusive mutable borrow: modifies state in place
+    fn push_byte(&mut self, byte: u8) {
+        self.data.push(byte);
+    }
+
+    // Ownership transfer: consumes Buffer and returns raw Vec<u8>
+    fn into_vec(self) -> Vec<u8> {
+        self.data
     }
 }
 
 fn main() {
-    let mut c = Counter::new(10);
-    c.increment();
-    println!("Counter = {}", c.get());
+    let mut buf = Buffer::with_capacity(8);
+    buf.push_byte(b'R');
+    buf.push_byte(b'S');
+    println!("len before consume = {}", buf.len());
+
+    let raw = buf.into_vec();
+    // `buf` is now moved and unusable!
+    println!("consumed bytes = {raw:?}");
 }
 ```
 
 ### Expected Output
 
 ```text
-Counter = 11
+len before consume = 2
+consumed bytes = [82, 83]
 ```
 
-## Internal Working
+**Idiomatic Rust naming convention (`into_*`):**
+- `as_*` → borrows (`&self`) cheaply
+- `to_*` → allocates/converts while keeping `&self` alive
+- `into_*` → consumes `self` by value, reusing allocations cleanly (zero-copy conversion!)
 
-`c.increment()` automatically borrows `c` mutably (`(&mut c).increment()`) via Rust's automatic referencing and dereferencing rules.
+### Multiple `impl` Blocks & Method Chaining
 
-## Key Takeaways
+A type can have multiple `impl` blocks (helpful for separating core behavior from conditional trait bounds). Returning `&mut Self` or `Self` enables fluent **builder chaining**:
 
-- Take `&self` for reads, `&mut self` for mutations, and `self` when consuming the value.
-- Associated functions without `self` (like `Self::new`) act as constructors.
+```rust
+// Rust 2021
+#[derive(Debug)]
+struct RequestBuilder {
+    url: String,
+    retries: u8,
+}
+
+impl RequestBuilder {
+    fn new(url: &str) -> Self {
+        Self { url: url.to_string(), retries: 0 }
+    }
+
+    fn retries(mut self, count: u8) -> Self {
+        self.retries = count;
+        self
+    }
+}
+```
+
+---
+
+## Internal Working: Automatic Referencing & Dereferencing
+
+In C++, you have to choose `obj.len()` vs `ptr->len()`. In Rust, `buf.push_byte(b'R')` works identically whether `buf` is a value `Buffer`, a `&mut Buffer`, or even a `Box<Buffer>`.
+
+How does `rustc` resolve `receiver.method(args)`?
+
+1. **Lookup Method Signature:** Inspect `impl` blocks (and `Deref` targets like `Box<T> -> T`).
+2. **Insert `&`, `&mut`, or `*` Automatically:**
+   - If `len(&self)` needs `&self`, `buf.len()` silently desugars to `Buffer::len(&buf)`.
+   - If `push_byte(&mut self)` needs `&mut self`, `buf.push_byte(b'R')` desugars to `Buffer::push_byte(&mut buf, b'R')`.
+   - If `into_vec(self)` needs `self`, `buf.into_vec()` moves `buf` into `Buffer::into_vec(buf)`.
+
+Zero hidden virtual dispatch table is generated for ordinary `impl` methods—every call resolves statically at compile time and can even be inlined completely!
+
+---
+
+## Visual Explanation: Receiver Ownership Semantics
+
+Compare how `&self`, `&mut self`, and `self` affect caller ownership and permissions:
+
+<CodeComparison
+  leftTitle="Non-Consuming: &self and &mut self"
+  leftStatus="ok"
+  leftCode={`impl Counter {
+    fn get(&self) -> u32 { self.n }
+    fn inc(&mut self) { self.n += 1; }
+}
+// Caller still owns \`c\` after both calls:
+c.inc();
+println!("{}", c.get());`}
+  rightTitle="Consuming: self (Move Semantics)"
+  rightStatus="neutral"
+  rightCode={`impl Counter {
+    fn finish(self) -> u32 { self.n }
+}
+// Caller gives up ownership permanently:
+let total = c.finish();
+// println!("{c}"); // E0382: value borrowed after move`}
+  caption="Consuming methods (`self`) enforce single-use state transitions at compile time."
+/>
+
+---
+
+## Common Mistakes
+
+### 1. Calling `&mut self` Method on Immutable Variable (`E0596`)
+
+```rust
+let buf = Buffer::with_capacity(4);
+buf.push_byte(1); // E0596: cannot borrow `buf` as mutable, as it is not declared as mutable
+```
+
+**Fix:** Declare `let mut buf = ...;`.
+
+### 2. Calling a Consuming Method (`self`) Inside a `&self` Context (`E0507`)
+
+If you only hold `&Buffer`, you cannot call `buf.into_vec()`, because moving `self` requires full ownership (**O** permission), which shared borrows lack.
+
+### 3. Trying to Call `MyType.new()` With a Dot Instead of `::`
+
+Associated functions lack a `self` receiver, so they belong to the type namespace (`Buffer::with_capacity(8)`), not an instance.
+
+---
+
+## Practical Applications
+
+- **Typestate APIs:** A `Connection<Disconnected>` exposes `.connect(self) -> Connection<Connected>`, consuming the disconnected state so calling `.send()` before connecting is impossible to compile!
+- **Getters & iterators:** Standard library containers pair `.iter(&self)`, `.iter_mut(&mut self)`, and `.into_iter(self)` to give callers exact control over borrowing vs moving elements.
+
+---
+
+## Exercises
+
+1. Build a `struct BankAccount { owner: String, balance_cents: i64 }` with `new`, `deposit(&mut self, cents: u64)`, `withdraw(&mut self, cents: u64) -> bool`, and `balance(&self) -> i64`.
+2. Add a consuming `close_account(self) -> i64` method and confirm the compiler prevents calling `balance()` after `close_account()`.
+
+<KnowledgeCheck
+  question="When should a method accept `self` by value instead of `&mut self`?"
+  options={[
+    "Whenever you want to mutate a numeric field in place and keep using the struct afterward",
+    "When the method transforms or consumes the value (like freeing a resource, converting to an inner type, or transitioning a state machine) so callers cannot reuse the old state",
+    "Always, because `self` avoids pointer indirection",
+    "Only on tuple structs"
+  ]}
+  answer={1}
+  explanation="Taking `self` transfers ownership into the method, intentionally making the original binding inaccessible afterward. That makes single-use conversions (`into_vec`) and state transitions (`close`) compiler-enforced."
+  conceptLink="/docs/data-structures/enums"
+  conceptLabel="Next: Enums (Sum Types)"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "Methods take `&self` (read), `&mut self` (exclusive mutate), or `self` (consume/move); associated functions take no `self` and use `::`.",
+    "Rust automatically inserts `&`, `&mut`, or dereferences when calling methods with `.` syntax.",
+    "Inherent `impl` methods use static dispatch with zero virtual table overhead.",
+    "Use `into_*` naming when a method consumes `self`."
+  ]}
+/>
+
+**Next:** [Enums](/docs/data-structures/enums) · [Pattern Matching](/docs/data-structures/pattern-matching) · **Reference:** [The Rust Book Ch. 5.3](https://doc.rust-lang.org/book/ch05-03-method-syntax.html)

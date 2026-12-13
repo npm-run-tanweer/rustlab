@@ -1,35 +1,154 @@
 # Collections: Hash Maps
 
-`HashMap<K, V>` maps keys to values with average O(1) lookup using SipHash (DoS-resistant by default).
+When you need fast key-value lookup rather than positional indexing—counting word frequencies, caching session IDs, mapping route names to handlers—Rust provides **`std::collections::HashMap<K, V>`**.
 
-## Inserting and `entry` API
+## Introduction: Associative Key-Value Storage
+
+`HashMap<K, V>` maps unique keys of type `K` to values of type `V` using a hash table, giving average **O(1)** insertion, lookup, and removal.
+
+Unlike `Vec` and `String`, `HashMap` is **not** in the default prelude, so you import it explicitly: `use std::collections::HashMap;`.
+
+Prerequisites before continuing:
+- [Vectors](/docs/data-structures/vectors)
+- [`Option<T>`](/docs/data-structures/option)
+- [Ownership & Borrowing](/docs/ownership/references)
+
+---
+
+## Conceptual Explanation
+
+### Creating, Inserting, Reading, and Updating in One Pass (`entry`)
 
 ```rust
+// Rust 2021
 use std::collections::HashMap;
 
 fn main() {
-    let text = "rust ferris rust crab ferris rust";
-    let mut counts: HashMap<&str, u32> = HashMap::new();
+    let mut ports: HashMap<String, u16> = HashMap::new();
+    ports.insert(String::from("http"), 80);
+    ports.insert(String::from("https"), 443);
 
+    // `.get(k)` accepts borrowed keys (`&str` for `HashMap<String, _>` via `Borrow`!)
+    let tls = ports.get("https").copied().unwrap_or(0);
+    println!("https port = {tls}");
+
+    // Counting word occurrences in ONE hash lookup using `.entry()`
+    let text = "rust ferris rust cargo ferris rust";
+    let mut counts: HashMap<&str, u32> = HashMap::new();
     for word in text.split_whitespace() {
-        *counts.entry(word).or_insert(0) += 1;
+        let count = counts.entry(word).or_insert(0);
+        *count += 1;
     }
 
-    println!("rust count = {:?}", counts.get("rust"));
+    println!("counts = {counts:?}");
 }
 ```
 
 ### Expected Output
 
 ```text
-rust count = Some(3)
+https port = 443
+counts = {"rust": 3, "ferris": 2, "cargo": 1}
 ```
 
-## Internal Working
+*(Note: Iteration order over a `HashMap` is intentionally randomized per run—never depend on insertion order! Use `BTreeMap` when sorted key order matters.)*
 
-The `.entry(key).or_insert(default)` API performs only one hash lookup and returns a `&mut V` directly into the bucket.
+---
 
-## Key Takeaways
+## Internal Working: SwissTable, SipHash, and Ownership
 
-- Keys must implement `Eq + Hash`.
-- Use `.entry()` for clean, single-lookup updates.
+1. **Ownership of Keys and Values:**
+   - Types implementing `Copy` (like `i32`) are copied into the map.
+   - Owned heap types (like `String`) are **moved** into the map; dropping the map drops all keys and values.
+   - If you store borrowed references (`HashMap<&str, u32>`), the map's lifetime cannot exceed the referenced strings.
+2. **DoS-Resistant Hashing (`SipHash 1-3`):**
+   Rust's standard `HashMap` defaults to **SipHash 1-3** seeded randomly per map instance, protecting servers against **HashDoS collision attacks** at a modest hashing cost. For non-adversarial hot paths (compilers, game engines), crates like `rustc-hash` or `ahash` swap the `BuildHasher` cleanly.
+3. **SwissTable Bucket Probing:**
+   Under the hood (`hashbrown` crate powering `std`), `HashMap` uses open addressing with SIMD-accelerated 1-byte control metadata (`Ctrl` bytes) to probe slots in parallel inside a flat contiguous table—far more cache-friendly than linked-list bucket chaining!
+4. **Why `.entry()` Matters:**
+   Doing `if !map.contains_key(&k) { map.insert(k, 0); } *map.get_mut(&k).unwrap() += 1;` hashes the key up to **three times**. `map.entry(k).or_insert(0)` computes the hash **once** and yields `&mut V` directly inside the slot!
+
+---
+
+## Visual Explanation: Hashing, Bucket Probing & `entry()`
+
+Trace how keys pass through the hasher into `hashbrown` control bytes / buckets and how `.entry()` returns a mutable reference in place:
+
+<DataStructureDiagram kind="hashmap" />
+
+---
+
+## Lookup Ergonomics: `Borrow<Q>` Means No Extra `String` Needed!
+
+Notice in the example above: `ports` had key type `String`, yet we called `ports.get("https")` with a `&str`! Because `String: Borrow<str>`, `HashMap<String, V>::get` lets you look up keys using `&str` **without allocating a temporary `String`**.
+
+---
+
+## Common Mistakes
+
+### 1. Putting Non-`Eq` Floats (`f64`) as Keys (`E0277`)
+
+```rust
+let mut weights: HashMap<f64, &str> = HashMap::new(); // E0277: `f64: Eq` and `f64: Hash` are NOT satisfied!
+```
+
+**Why it fails:** Floating-point `NaN != NaN`, violating `Eq` reflexivity and `Hash` invariants. Wrap validated finite floats or use integer fixed-point keys / `ordered-float`.
+
+### 2. Double Lookup Instead of `.entry()` (plus Borrow Conflict)
+
+<CodeComparison
+  leftTitle="Verbose Double Lookup"
+  leftStatus="neutral"
+  leftCode={`if let Some(c) = counts.get_mut(word) {
+    *c += 1;
+} else {
+    counts.insert(word, 1); // Hashes \`word\` twice!
+}`}
+  rightTitle="Idiomatic: Single-Lookup .entry() API"
+  rightStatus="ok"
+  rightCode={`*counts.entry(word).or_insert(0) += 1;`}
+  caption="`.entry()` performs one hash lookup and avoids borrow conflicts between `.get()` and `.insert()`."
+/>
+
+---
+
+## Practical Applications
+
+- **Frequency maps, caches, and symbol tables:** Building inverted indices, compiler symbol lookup tables, and routing tables.
+- **Deduplication (`HashSet<T>`):** `HashSet<T>` in `std::collections` is simply a `HashMap<T, ()>` where values occupy **zero bytes**!
+
+---
+
+## Exercises
+
+1. Write a function `invert_index(words: &[&str]) -> HashMap<&str, Vec<usize>>` mapping each unique word to every index where it appeared, using `.entry(word).or_default().push(idx)`.
+2. Switch `HashMap` to `std::collections::BTreeMap` on your frequency counter and compare deterministic sorted key output against randomized `HashMap` iteration.
+
+<KnowledgeCheck
+  question="Why does Rust's default `HashMap` randomize its hash seed across program runs instead of using a fast non-cryptographic hash?"
+  options={[
+    "To intentionally break equality checks",
+    "To prevent HashDoS attacks where crafted keys collide into the same bucket and degrade lookups to O(n)",
+    "Because Rust cannot iterate deterministically over heap memory",
+    "To save stack space"
+  ]}
+  answer={1}
+  explanation="Without per-map randomized SipHash, an attacker sending crafted HTTP headers or JSON keys could force every key into the same bucket (O(n) worst case), starving CPU. You can swap to a faster non-DoS hasher via `HashMap::with_hasher` when inputs are trusted."
+  conceptLink="/docs/error-handling/panic"
+  conceptLabel="Next Module: Error Handling"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "`HashMap<K, V>` requires `K: Eq + Hash` and provides average O(1) lookup via SwissTable (`hashbrown`) and SipHash 1-3.",
+    "Use `.entry(key).or_insert(val)` or `.or_default()` to update or insert in a single hash lookup.",
+    "Owned keys (`String`) move into the map, while `.get(\"literal\")` queries `HashMap<String, _>` via `Borrow<str>` with zero allocation.",
+    "Use `BTreeMap<K, V>` when you need keys kept in sorted order."
+  ]}
+/>
+
+**Next Module:** [`panic!` vs Recoverable Errors](/docs/error-handling/panic) · [Iterators](/docs/advanced-rust/iterators) · **Reference:** [The Rust Book Ch. 8.3](https://doc.rust-lang.org/book/ch08-03-hash-maps.html)

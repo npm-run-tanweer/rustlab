@@ -1,6 +1,3 @@
-import { Callout } from '@/components/ui/Callout';
-import { CodeBlock } from '@/components/ui/CodeBlock';
-
 # Setting Up Your Environment
 
 Before writing Rust code, you need a working development environment. This chapter covers editor setup, tooling, and productivity tips.
@@ -205,6 +202,13 @@ cargo run
 <Callout type="success" title="Environment Ready!">
 If `cargo run` prints "Hello, world!", your Rust development environment is fully configured and ready for learning.
 </Callout>
+
+<KnowledgeCheck
+  question="Which VS Code extension provides official live type hints, inline compiler diagnostics, and go-to-definition for Rust?"
+  options={["Rust (legacy)", "rust-analyzer", "Even Better TOML", "Code Runner"]}
+  answer={1}
+  explanation="`rust-analyzer` is the official Rust Language Server Protocol implementation that reads your Cargo workspace continuously."
+/>
 
 ## Next Steps
 

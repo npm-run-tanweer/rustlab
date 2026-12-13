@@ -1,75 +1,80 @@
-# Introduction
+# Introduction to Rust
 
-Rust is a systems programming language that runs blazingly fast, prevents segfaults, and guarantees thread safety.
+Rust is a statically typed systems programming language engineered for **memory safety without garbage collection**, **fearless concurrency**, and **predictable native performance**.
 
-## Why Rust?
+## What Problem Does Rust Solve?
 
-Rust was designed to solve a fundamental problem in systems programming: **memory safety without garbage collection**.
+Traditional systems and application languages force an uncomfortable trade-off:
 
-Traditional languages force you to choose:
-- **C/C++**: Manual memory management → fast but prone to memory bugs
-- **Java/Go/Python**: Garbage collection → safe but unpredictable latency
+- **Manual memory languages (C, C++)**: Compile directly to machine code with zero garbage-collection pauses, but place aliasing, pointer lifetimes, and synchronization entirely on human discipline—leading to use-after-free, double-free, buffer overflows, and data races.
+- **Garbage-collected languages (Java, Go, C#, Python)**: Prevent use-after-free dynamically via a runtime collector, at the cost of heap allocation overhead, GC tracing latency, and non-deterministic cleanup timing.
 
-Rust introduces a third option: **ownership with compile-time checks**.
+Rust eliminates that trade-off by encoding **ownership** and **borrowing** rules directly into the static type system. The compiler verifies at build time that memory is freed exactly once and never accessed after release or mutated concurrently without synchronization.
 
-## The Three Pillars
+## Core Pillars & Compiler Pipeline
 
-### 1. Performance
-Rust compiles to native code with zero-cost abstractions. No runtime, no garbage collector, no virtual machine overhead.
+<CompilationPipeline step="all" />
+
+1. **Zero-Cost Abstractions**: Iterators, generic functions, and trait bounds specialize at compile time (`monomorphization`) to machine code equivalent to hand-written loops.
+2. **Compile-Time Reliability**: Null pointers are replaced by `Option<T>`, recoverable errors by `Result<T, E>`, and data races are rejected before compilation finishes.
+3. **Unified Tooling**: `rustup` manages toolchains, `cargo` builds/tests/packages crates, `clippy` catches subtle bugs, and `rustfmt` enforces consistent style.
+
+## Minimal Runnable Example (Rust 2021)
 
 ```rust
-// Zero-cost abstraction: this compiles to the same assembly as a hand-written loop
-fn sum(numbers: &[i32]) -> i32 {
-    numbers.iter().sum()
+fn double_sum(values: &[i32]) -> i32 {
+    values.iter().map(|n| n * 2).sum()
+}
+
+fn main() {
+    let nums = [1, 2, 3, 4];
+    println!("Doubled sum = {}", double_sum(&nums));
 }
 ```
 
-### 2. Reliability
-The borrow checker catches entire classes of bugs at compile time:
-- Use-after-free
-- Double-free
-- Data races
-- Null pointer dereferences (via `Option<T>`)
+### Expected Output
 
-### 3. Productivity
-Modern tooling makes Rust practical:
-- **Cargo**: Package manager and build tool
-- **rust-analyzer**: IDE support with type hints, refactoring, diagnostics
-- **rustfmt**: Automatic code formatting
-- **Clippy**: Extensive lints for idiomatic code
+```text
+Doubled sum = 20
+```
 
-## Who Uses Rust?
+Line by line:
+- `&[i32]` borrows an immutable view over `nums`—no heap allocation or array copy occurs.
+- `.iter().map(...).sum()` chains lazy iterator adapters that LLVM optimizes into a single register loop.
 
-- **Mozilla**: Firefox components (Stylo, WebRender)
-- **Microsoft**: Azure infrastructure, Windows components
-- **Amazon**: Firecracker, Lambda, Bottlerocket
-- **Google**: Android, Fuchsia, internal services
-- **Cloudflare**: Workers runtime, DNS, QUIC
-- **Discord**: Gateway, voice infrastructure
-- **Dropbox**: File synchronization engine
+## Common Misconceptions
 
-## What You'll Learn
+- **"Rust has no runtime at all"**: Small core libraries compile for bare-metal (`#![no_std]`), while standard desktop/server binaries include a tiny startup shim (`std`) handling CLI args, panic unwinding, and allocator hooks—with zero background GC thread.
+- **"The borrow checker stops productivity"**: Most compile errors point to genuine aliasing or lifetime hazards (`use-after-move`, returning dangling stack pointers) that would otherwise trigger intermittent bugs in production.
 
-This documentation covers Rust from fundamentals to advanced systems programming:
+## Production Adoption
 
-| Level | Topics |
-|-------|--------|
-| **Getting Started** | Installation, Cargo, first project |
-| **Fundamentals** | Variables, types, functions, control flow |
-| **Ownership** | Move semantics, borrowing, lifetimes |
-| **Data Structures** | Structs, enums, collections, pattern matching |
-| **Error Handling** | `Result`, `Option`, `?` operator, custom errors |
-| **Generics & Traits** | Polymorphism, trait bounds, associated types |
-| **Advanced** | Smart pointers, closures, iterators, macros, unsafe |
-| **Concurrency** | Threads, channels, async/await, Tokio |
-| **Systems** | Memory layout, FFI, profiling, WebAssembly |
+Rust powers latency-critical and security-sensitive software across Amazon (Firecracker microVMs), Cloudflare (Pingora proxy), Mozilla (Firefox CSS & graphics engines), Android OS native components, Microsoft Azure & Windows kernel drivers, and Discord real-time services.
 
-## Prerequisites
+<KnowledgeCheck
+  question="How does Rust guarantee memory safety without running a background garbage collector?"
+  options={[
+    "It inserts reference counting around every variable automatically at runtime",
+    "The compiler statically verifies ownership, borrowing, and lifetime bounds at compile time",
+    "It restricts all allocations strictly to the call stack"
+  ]}
+  answer={1}
+  explanation="Rust's borrow checker checks ownership transfer and reference validity during compilation (MIR pass), deterministically inserting `Drop` calls when owners leave scope."
+/>
 
-- Basic programming experience (any language)
-- Familiarity with command line
-- No systems programming background required
+## Practical Exercise
 
-## Next Steps
+Open the [Rust Playground](/playground) and modify `double_sum` above so it skips odd numbers using `.filter(|&&n| n % 2 == 0)` before doubling. Predict the new printed sum before clicking **Run**.
 
-Let's start by [installing Rust](/docs/getting-started/installation) and creating your first project.
+<KeyTakeaways
+  items={[
+    "Rust pairs native C/C++-class performance with compile-time memory and thread safety.",
+    "Safety checks happen statically inside `rustc` rather than inside a garbage collector.",
+    "Start every real crate with Cargo (`cargo new`) for dependency, build, and test management."
+  ]}
+/>
+
+## Further Learning
+
+- Next chapter: [Why Rust?](/docs/getting-started/why-rust)
+- Official references: [The Rust Programming Language](https://doc.rust-lang.org/book/), [Rust Learn](https://rust-lang.org/learn/)

@@ -1,33 +1,170 @@
 # Collections: Vectors
 
-`Vec<T>` is Rust's growable, heap-allocated contiguous array.
+Arrays (`[T; N]`) have a fixed compile-time size. When you need a dynamically sized list whose length grows or shrinks at runtime—reading lines from a file, buffering packets, storing query results—Rust's workhorse collection is **`Vec<T>`**.
 
-## Pushing, Indexing, and Iterating
+## Introduction: Contiguous Heap Buffers
+
+`Vec<T>` stores elements sequentially side-by-side in a **single heap allocation**, giving O(1) random indexing, CPU-cache-friendly iteration, and amortized O(1) appends at the tail.
+
+Prerequisites before continuing:
+- [Stack and Heap](/docs/ownership/stack-heap)
+- [Mutable References](/docs/ownership/mutable-references)
+- [Slices](/docs/ownership/slices)
+
+---
+
+## Conceptual Explanation
+
+### Creating, Mutating, and Safely Reading Vectors
 
 ```rust
+// Rust 2021
 fn main() {
+    // Macro initialization vs pre-allocating known capacity
     let mut scores = vec![10, 20, 30];
     scores.push(40);
 
-    for s in &mut scores {
-        *s += 5;
+    // Safe indexing returns Option<&i32> rather than panicking out of bounds
+    if let Some(third) = scores.get(2) {
+        println!("third = {third}");
     }
 
-    println!("scores = {scores:?}, third = {:?}", scores.get(2));
+    // Mutate elements in place via exclusive iterator
+    for score in &mut scores {
+        *score += 5;
+    }
+
+    // Pop from the end returns Option<i32>
+    let popped = scores.pop();
+    println!("scores = {scores:?}, popped = {popped:?}");
 }
 ```
 
 ### Expected Output
 
 ```text
-scores = [15, 25, 35, 45], third = Some(35)
+third = 30
+scores = [15, 25, 35, 45], popped = Some(45)
 ```
 
-## Internal Working
+### Storing Different Variants in One Vector via an Enum
 
-`Vec<T>` stores `(ptr, len, capacity)` on the stack. When `push` exceeds `capacity`, it allocates a larger contiguous buffer (typically 2x), moves elements over, and frees the old buffer. Borrowing an element prevents pushing until the borrow ends, avoiding dangling pointers after reallocation.
+Because every element in `Vec<T>` must occupy identical inline size, store mixed payloads by wrapping them in an [`enum`](/docs/data-structures/enums):
 
-## Key Takeaways
+```rust
+// Rust 2021
+#[derive(Debug)]
+enum Cell {
+    Int(i64),
+    Text(String),
+}
+```
 
-- Use `vec![...]` or `Vec::with_capacity(n)` when size is known.
-- Borrow elements safely with `.get()`.
+---
+
+## Internal Working: `(ptr, len, capacity)` and Growth Reallocation
+
+Every `Vec<T>` variable itself lives inline (24 bytes on 64-bit platforms) with three machine words:
+1. `ptr`: address of the heap buffer (or a non-null dangling sentinel if `capacity == 0`—an empty `Vec::new()` makes **zero heap allocations**!).
+2. `len`: number of currently initialized elements (`0..=capacity`).
+3. `capacity`: total elements the current heap buffer can hold before reallocating.
+
+When `v.push(item)` runs and `len == capacity`:
+1. `Vec` requests a **new heap allocation** (typically ~2x current capacity).
+2. Existing elements are **bitwise-moved** (`memcpy`) into the new buffer, and the **old buffer is freed**.
+3. This is why **Rust forbids holding any `&v[i]` reference across `v.push(...)`**: reallocating frees the old buffer and would invalidate every existing element pointer!
+
+Notice also that **dropping a `Vec<T>` drops every element inside it** in order, and then frees the backing heap buffer.
+
+---
+
+## Visual Explanation: Vector Heap Buffer & Reallocation
+
+Inspect how `(ptr, len, cap)` on the stack owns the contiguous heap array, and how reallocation invalidates old references:
+
+<StackHeapDiagram preset="vec" />
+
+And compare element contiguity alongside other core containers:
+
+<DataStructureDiagram kind="vec" />
+
+---
+
+## Pre-Allocating With `Vec::with_capacity`
+
+If you know you are about to push 10,000 items, pre-allocating avoids intermediate resize copies:
+
+```rust
+// Rust 2021
+let mut items = Vec::with_capacity(10_000);
+// `items.len()` is 0, `items.capacity()` is 10_000 — zero reallocations during push loop!
+```
+
+---
+
+## Common Mistakes
+
+### 1. Holding `&v[0]` Across `v.push(...)` (`E0502`)
+
+<CodeComparison
+  leftTitle="Error: Borrow Across Reallocating Push"
+  leftStatus="error"
+  leftCode={`let mut v = vec![1, 2, 3];
+let first = &v[0]; // Shared borrow starts
+v.push(4);         // E0502: might reallocate!
+println!("{first}");`}
+  rightTitle="Fixed: Finish Using Reference Before Push"
+  rightStatus="ok"
+  rightCode={`let mut v = vec![1, 2, 3];
+let first = v[0];  // Copy i32 value, or finish reading \`&v[0]\` first
+v.push(4);
+println!("first={first}, v={v:?}");`}
+  caption="Reading `v[0]` by Copy or ending `&v[0]` before `push` keeps the vector borrow-safe."
+/>
+
+### 2. Out-of-Bounds Direct Indexing (`v[99]`)
+
+Using `v[i]` panics at runtime if `i >= v.len()`. Whenever indices come from user input, arithmetic, or external data, use `v.get(i)` returning `Option<&T>` (or iterate with `for x in &v`).
+
+---
+
+## Practical Applications
+
+- **High-throughput buffers:** Serializing JSON/binary frames into `Vec<u8>` via `with_capacity` and passing `&[u8]` slices to writers.
+- **Arena / flat-tree storage:** Storing graph nodes or ECS components densely in a `Vec<Node>` for L1/L2 CPU cache locality instead of pointer-chasing linked lists.
+
+---
+
+## Exercises
+
+1. Print `v.len()` and `v.capacity()` after creating `Vec::new()` and pushing items 1 through 10 to observe how Rust grows capacity dynamically without initial allocation.
+2. Iterate mutably over `let mut nums = vec![2, 4, 6];` doubling every number, then `retain(|&x| x > 5)` to filter in place without allocating a second vector.
+
+<KnowledgeCheck
+  question="How many heap allocations does `let v: Vec<u64> = Vec::new();` perform before the first element is pushed?"
+  options={[
+    "1 allocation of 8 bytes",
+    "1 allocation of 64 bytes",
+    "Zero heap allocations — `Vec::new()` initializes `len = 0` and `capacity = 0`",
+    "It depends on whether `v` is mutable"
+  ]}
+  answer={2}
+  explanation="`Vec::new()` allocates nothing on the heap until you push an element (or call `with_capacity`), making empty vectors virtually free to construct."
+  conceptLink="/docs/data-structures/strings"
+  conceptLabel="Next: Strings (String vs &str)"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "`Vec<T>` stores `(ptr, len, capacity)` on the stack owning a single contiguous heap allocation.",
+    "`Vec::new()` makes zero heap allocations until elements are added; use `Vec::with_capacity(n)` when size is known.",
+    "Because `push` may reallocate and free the old buffer, Rust forbids holding element references (`&v[i]`) across mutations.",
+    "Use `v.get(i)` for bounds-checked `Option<&T>` access and `&[T]` for function parameters."
+  ]}
+/>
+
+**Next:** [Strings](/docs/data-structures/strings) · [Hash Maps](/docs/data-structures/hash-maps) · **Reference:** [The Rust Book Ch. 8.1](https://doc.rust-lang.org/book/ch08-01-vectors.html)

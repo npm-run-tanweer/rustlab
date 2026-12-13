@@ -1,33 +1,94 @@
-# Stack and Heap
+# Stack and Heap Memory in Ownership
 
-Understanding the stack and heap explains **why** Rust treats integers differently from `String` or `Vec<T>`.
+Every program uses two primary memory regions during execution: the **stack** and the **heap**. Ownership exists almost entirely to manage **heap allocations** safely and fast.
 
-## Stack vs Heap Layout
+## Comparing Stack vs. Heap
+
+| Property | Stack | Heap |
+|----------|-------|------|
+| Structure | Last-In, First-Out (LIFO) contiguous frames | Allocator-managed dynamic blocks (`malloc` / `jemalloc`) |
+| Size requirement | Fixed, known size at compile time (`Sized`) | Arbitrary or dynamically resizing runtime size |
+| Allocation speed | Instant (adjust stack pointer register) | Slower (allocator searches free list & tracks metadata) |
+| Data access | Cache-hot local pointer offsets | Pointer dereference (`*ptr`) |
+| Cleanup | Popped automatically on function return | Managed via Rust ownership & `Drop` |
+
+## Visual Model: Metadata on Stack, Bytes on Heap
+
+Consider:
 
 ```rust
 fn main() {
-    let count: i32 = 42;                 // 4 bytes directly on the stack
-    let name = String::from("RustLab");  // 24-byte header on stack -> bytes on heap
-    println!("count={count}, name={name}, len={}", name.len());
+    let x: i32 = 10;
+    let name = String::from("Rust");
 }
 ```
 
-### Expected Output
+<StackHeapDiagram preset="string-basic" />
 
-```text
-count=42, name=RustLab, len=7
-```
+Notice how **a `String` lives in both places**:
+- **Stack (`24 bytes` on 64-bit)**: stores `{ ptr, len, cap }`.
+- **Heap (`4 bytes`)**: stores the actual UTF-8 bytes `['R', 'u', 's', 't']`.
 
-## Internal Working
+Because `x` (`i32`) has a fixed 4-byte size directly on the stack, copying `x` is trivial (`Copy`). Duplicating `name`'s heap bytes silently on `=` would be `O(n)` hidden allocations, while copying only the 24-byte header without invalidating the old binding would cause a double-free. Hence Rust **moves** `String`!
 
-- **Stack**: Last-In, First-Out, fixed-size frames, ultra-fast pointer bump allocation.
-- **Heap**: Dynamically sized buffers (`String`, `Vec<T>`, `Box<T>`). On the stack, `String` stores `(ptr, len, capacity)`, while the actual UTF-8 bytes live at `ptr` on the heap.
+## Internal Working: Stack Push, Heap Alloc & Return Cleanup
+
+<StepByStepExample
+  title="Call Stack & Heap Allocation Lifecycle"
+  codeLines={[
+    "fn greet() -> String {",
+    "    let count: u16 = 3;",
+    "    let s = String::from(\"Ferris\");",
+    "    println!(\"{count}: {s}\");",
+    "    s",
+    "}",
+    "fn main() { let out = greet(); }"
+  ]}
+  steps={[
+    { line: "L2", state: "greet stack: count=3", explanation: "`count` pushes 2 bytes onto `greet` stack frame—zero allocator call." },
+    { line: "L3", state: "greet stack: s{ptr,6,6} -> heap:\"Ferris\"", explanation: "Allocator reserves 6 bytes on heap; stack stores 24-byte metadata." },
+    { line: "L5", state: "return moves s header -> main::out", explanation: "`count` pops & vanishes; heap buffer is NOT freed because ownership moved to caller `out`." },
+    { line: "L7", state: "main ends -> Drop frees heap", explanation: "When `main` exits, `out`'s `Drop` frees the 6 heap bytes." }
+  ]}
+/>
 
 ## Common Mistakes
 
-Confusing `String` (heap-allocated, growable, owned) with `&str` (fat pointer `(ptr, len)` borrowing existing UTF-8 bytes).
+- **Assuming `Box<T>` or `String` makes everything slower**: Keeping a pointer on the stack keeps the stack frame tiny (`24 B` for a 10 MB `String`), making ownership moves fast `O(1)` header copies (`memcpy` of 3 machine words).
+- **Trying to store an unsized value directly on the stack (`str` instead of `&str` or `String`)**: Triggers `error[E0277]: the size for values of type \`str\` cannot be known at compilation time`.
 
-## Key Takeaways
+<Callout type="note" title="Conceptual vs. Physical Stack Layout">
+The stack-and-heap diagrams here illustrate Rust's conceptual memory model. In optimized `--release` builds, LLVM may keep scalars entirely in CPU registers rather than physical RAM.
+</Callout>
 
-- Fixed-size `Copy` primitives live purely on the stack.
-- Heap types hold a stack descriptor pointing to heap memory.
+## Practical Applications
+
+Keep hot loop structs compact on the stack (`Copy` numbers, small fixed arrays) for CPU L1 cache hits; move large or variable-size buffers (`Vec`, `String`, `Box<[u8]>`) onto the heap so moving ownership across functions stays `O(1)`.
+
+## Exercises
+
+Use `std::mem::size_of::<T>()` in the [Playground](/playground) to print the stack sizes of `i32`, `&str`, `String`, `Vec<u8>`, and `Box<[u8; 1024]>`. Predict before running!
+
+<KnowledgeCheck
+  question={"What is the stack size of `String::from(\"a 1000-character sentence...\")` on a 64-bit machine?"}
+  options={[
+    "1000 bytes on the stack",
+    "24 bytes on the stack (`ptr`, `len`, `cap`), while the characters live on the heap",
+    "8 bytes on the stack"
+  ]}
+  answer={1}
+  explanation="A `String` handle on a 64-bit target always occupies 3 `usize` words (24 bytes: pointer, length, capacity), regardless of string byte length."
+/>
+
+<KeyTakeaways
+  items={[
+    "Scalars and fixed-size structs live directly on the stack (`O(1)` push/pop).",
+    "Dynamic containers (`String`, `Vec<T>`, `Box<T>`) keep small metadata handles on the stack pointing to heap allocations.",
+    "Moving a `String` copies only its 24-byte stack header, never the heap payload."
+  ]}
+/>
+
+## Further Learning
+
+- Next: [Variable Scope](/docs/ownership/scope)
+- Systems deep dive: [Struct Layout](/docs/systems-programming/struct-layout)

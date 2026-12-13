@@ -1,22 +1,56 @@
 # Borrowing Rules
 
-Rust's borrow checker enforces two foundational invariants to eliminate aliasing bugs and data races:
+Every borrow-checker error in Rust flows from just **two rules**—yet beginners often trip over them until they see *when* a borrow starts and *where* it actually ends.
 
-1. At any point in time, you may have **either** one mutable reference (`&mut T`) **or** any number of immutable references (`&T`).
-2. References must **always be valid** (never dangle).
+## Introduction: The Two Invariants
 
-## Non-Lexical Lifetimes (NLL)
+At every point in program execution, the Rust compiler proves:
+
+1. **Aliasing XOR Mutability:** You may have **either** any number of shared references (`&T`) **or** exactly one exclusive mutable reference (`&mut T`) to a given value—never both active at the same time.
+2. **Validity:** Every reference must **always point to valid, initialized data** (never outlive its owner or point to freed memory).
+
+Prerequisites before continuing:
+- [References and Borrowing](/docs/ownership/references)
+- [Mutable References](/docs/ownership/mutable-references)
+
+---
+
+## Conceptual Explanation
+
+### Permissions Mental Model (Read / Write / Own)
+
+Borrowed from the Brown University interactive Rust Book, think of every variable and reference as carrying three fine-grained permissions:
+
+- **R (Read):** Data can be read or copied.
+- **W (Write):** Data can be mutated in place.
+- **O (Own):** Value can be moved or dropped.
+
+| Construct | Permissions Removed From Owner While Borrowed | Permissions Gained by Borrow |
+|---|---|---|
+| `let r = &x;` | **W** and **O** temporarily removed (Owner retains **R**) | `r` has **R**; `*r` has **R** |
+| `let r = &mut x;` | **R**, **W**, and **O** temporarily removed | `r` has **R** (plus **O** if moved); `*r` has **R** and **W** |
+
+Notice how **Rule 1 falls straight out of permissions**:
+- While `&x` is alive, `x` loses **W**, so no `&mut x` can be created (`W` is missing). Another `&x` only needs **R**, so multiple `&x` succeed.
+- While `&mut x` is alive, `x` loses **R**, **W**, and **O**, so neither `&x` nor another `&mut x` can be created until `&mut x` ends!
+
+### Non-Lexical Lifetimes (NLL)
+
+Before Rust 2018, borrows were assumed to last until the closing `}` brace of their enclosing lexical block. Under modern **Non-Lexical Lifetimes (NLL)**, a borrow ends right after its **last point of use** along every control-flow path:
 
 ```rust
+// Rust 2021
 fn main() {
     let mut text = String::from("hello");
+
     let r1 = &text;
     let r2 = &text;
     println!("{r1} and {r2}");
-    // r1 and r2 are never used again after this line
+    // <-- r1 and r2 are NEVER used again after the line above!
+    // Their shared borrows end right here; `text` regains W and O.
 
-    let r3 = &mut text; // valid! r1 and r2 have ended
-    r3.push_str(", world");
+    let r3 = &mut text; // Valid under NLL!
+    r3.push_str(", rustacean");
     println!("{r3}");
 }
 ```
@@ -25,18 +59,140 @@ fn main() {
 
 ```text
 hello and hello
-hello, world
+hello, rustacean
 ```
 
-## Internal Working
+---
 
-With Non-Lexical Lifetimes, a borrow ends at its **last point of use** rather than the end of the enclosing `{` block, making sequential read-then-write code ergonomic and safe.
+## Internal Working: How NLL Works in MIR
+
+*(Note: MIR / Polonius details below describe compiler architecture rather than syntax guarantees, though NLL semantics have been stable since Rust 2018.)*
+
+When checking borrows, `rustc` does not look directly at curly braces `{}`:
+
+1. **Lowering to MIR Control-Flow Graph (CFG):** Code is lowered into basic blocks and directed edges (branches, loops, early returns).
+2. **Dataflow Liveness Analysis:** For each reference variable `r`, the compiler computes the minimal set of CFG points where `r` is *live* (still might be dereferenced later).
+3. **Conflict Detection:** At every MIR statement (read, write, move, or drop), `rustc` checks whether any active borrow's region conflicts with the access being performed.
+4. **Drop Check:** Note that a variable implementing a custom `Drop` trait counts as **using** any references stored inside it when it drops at the end of its block!
+
+---
+
+## Visual Explanation: Non-Lexical Lifetime Transitions
+
+Step through an NLL timeline interactively to observe exactly when `r1` and `r2` expire so `&mut text` becomes valid:
+
+<BorrowingExplorer preset="nll-scope" />
+
+---
+
+## Conditional Control Flow and NLL
+
+Under NLL, borrows can even end differently across `if`/`else` or `match` arms:
+
+```rust
+// Rust 2021
+use std::collections::HashMap;
+
+fn get_or_insert(map: &mut HashMap<String, i32>, key: &str, default: i32) -> i32 {
+    if let Some(existing) = map.get(key) {
+        return *existing; // Shared borrow ends on return in this branch
+    }
+    // Because the `if` branch returned, `map` is NOT borrowed on the else/fallthrough path!
+    map.insert(key.to_string(), default);
+    default
+}
+
+fn main() {
+    let mut scores = HashMap::new();
+    println!("first: {}", get_or_insert(&mut scores, "ferris", 10));
+    println!("second: {}", get_or_insert(&mut scores, "ferris", 99));
+}
+```
+
+### Expected Output
+
+```text
+first: 10
+second: 10
+```
+
+*(Polonius note: If the `if` branch instead returned a reference `&i32` straight out of `get_or_insert`, older NLL handles one subtle case conservatively unless restructured slightly; Rust's next-generation borrow checker Polonius lifts even those conservative edge rejections.)*
+
+---
 
 ## Common Mistakes
 
-Using `r1` *after* creating `r3 = &mut text` extends `r1`'s lifetime across `r3`, triggering **E0502**.
+### 1. Extending a Shared Borrow Past a Mutation (`E0502`)
 
-## Key Takeaways
+<CodeComparison
+  leftTitle="Fails: Shared Borrow Extends Past Mutation"
+  leftStatus="error"
+  leftCode={`let mut s = String::from("hi");
+let r1 = &s;
+let r2 = &mut s; // E0502: mutable borrow occurs here
+println!("{r1}"); // r1 used AFTER r2!`}
+  rightTitle="Fixed: Reorder Uses So Borrows Do Not Overlap"
+  rightStatus="ok"
+  rightCode={`let mut s = String::from("hi");
+let r1 = &s;
+println!("{r1}"); // r1 ends BEFORE r2
+let r2 = &mut s;
+r2.push('!');
+println!("{r2}");`}
+  caption="Moving the last read of `r1` before creating `r2` eliminates the overlap."
+/>
 
-- Aliasing (`&T`) and mutability (`&mut T`) are mutually exclusive.
-- Borrows end right after their final use.
+### 2. Moving Out While Borrowed (`E0505`)
+
+```rust
+let data = String::from("rust");
+let r = &data;
+let moved = data; // E0505: cannot move out of `data` because it is borrowed
+println!("{r}");
+```
+
+**Why it fails:** Moving `data` transfers ownership out, invalidating `r` if `moved` later drops before `r` finishes.  
+**Fix:** Finish using `r` before moving `data`.
+
+---
+
+## Practical Applications
+
+- **Borrow-splitting parsers:** Borrowing a slice of a line buffer, finishing the parse, then mutating the buffer on the very next statement without extra scopes `{}`.
+- **Safe API design:** Designing methods that take `&self` vs `&mut self` clearly expresses whether operations can run concurrently with readers.
+
+---
+
+## Exercises
+
+1. Take the `E0505` snippet above and reorder **only one line** so it compiles cleanly and prints both `r` and `moved`.
+2. Rewrite a block that previously used nested `{ ... }` solely to end a borrow before mutating, verifying NLL accepts the flatter code.
+
+<KnowledgeCheck
+  question={"Under Non-Lexical Lifetimes (NLL), when does the shared borrow `r1` end in `let r1 = &x; println!(\"{r1}\"); x.push('!');`?"}
+  options={[
+    "At the closing curly brace `}` of the function",
+    "Immediately after `println!(\"{r1}\")`, because `r1` is never used afterward",
+    "Only after `x.push('!')` finishes",
+    "Shared borrows never end until `x` itself is dropped"
+  ]}
+  answer={1}
+  explanation="Under NLL, a borrow's lifetime extends only through its last use (plus custom Drop if it holds references). After `println!`, `r1` is dead, restoring Write permission to `x`."
+  conceptLink="/docs/ownership/dangling-references"
+  conceptLabel="Next: Dangling References"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "Rule 1: Aliasing (`&T`) and mutability (`&mut T`) cannot overlap at any point.",
+    "Rule 2: References must never outlive the data they refer to.",
+    "A borrow lasts only until its last use (Non-Lexical Lifetimes), not necessarily until the end of `{}`.",
+    "Think in R/W/O permissions: `&T` pauses W and O on the owner; `&mut T` pauses R, W, and O."
+  ]}
+/>
+
+**Next:** [Dangling References](/docs/ownership/dangling-references) · [Slices](/docs/ownership/slices) · **Reference:** [The Rustonomicon / NLL](https://doc.rust-lang.org/reference/)

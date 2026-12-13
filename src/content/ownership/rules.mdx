@@ -1,39 +1,103 @@
-# Ownership Rules
+# The Three Ownership Rules
 
-All of Rust's memory safety guarantees flow from three concise rules verified by the compiler before your program ever runs.
+All of Rust's memory safety—and much of its concurrency safety—follows three concise rules checked by `rustc` during the MIR borrow-checking pass.
 
 ## The Three Rules
 
-1. Each value in Rust has a **single owner**.
-2. There can only be **one owner at a time**.
-3. When the owner goes **out of scope**, the value is **dropped**.
+1. **Each value in Rust has an owner.**
+2. **There can only be one owner at a time.**
+3. **When the owner goes out of scope, the value will be dropped.**
+
+These rules never change at runtime. If your code satisfies all three rules at compile time, memory leaks of stack/heap bindings via dangling drops, double-frees, and use-after-free bugs are eliminated structurally.
+
+<StackHeapDiagram preset="move" />
+
+## Rule by Rule Internals
+
+- **Rule 1 (Single Owner)**: Every allocated `String`, `Vec<T>`, `File`, or `Box<T>` belongs to an explicit owner (variable binding, struct field, or return slot).
+- **Rule 2 (Uniqueness Prevents Double-Free)**: When `let b = a;` runs for a `String`, Rust transfers ownership from `a` to `b` and marks `a` uninitialized in the compiler's flow graph. You cannot free `0x6010` twice because only `b` still owns it! (Need shared multi-owner graphs? Opt in explicitly via `Rc<T>` or `Arc<T>`.)
+- **Rule 3 (Deterministic Drop Order)**: Local variables drop in **reverse order of declaration** (LIFO, mirroring stack push/pop order).
+
+## Runnable Example: Drop Order & Function Transfer (Rust 2021)
 
 ```rust
-fn take_ownership(text: String) {
-    println!("Owned inside function: {text}");
-} // text is dropped here
+struct Tracer(&'static str);
+
+impl Drop for Tracer {
+    fn drop(&mut self) {
+        println!("Dropping {}", self.0);
+    }
+}
 
 fn main() {
-    let note = String::from("Ferris rules");
-    take_ownership(note);
-    // note is no longer valid here
+    let _first = Tracer("first");
+    let _second = Tracer("second");
+    println!("Inside main scope");
 }
 ```
 
 ### Expected Output
 
 ```text
-Owned inside function: Ferris rules
+Inside main scope
+Dropping second
+Dropping first
 ```
 
-## Internal Working
-
-Because only one binding owns a `String` buffer at any moment, Rust guarantees the heap buffer can never be freed twice (preventing double-free vulnerabilities).
+Notice `_second` drops *before* `_first` (reverse declaration order) because later bindings may hold references to earlier ones!
 
 ## Common Mistakes
 
-Passing an owned `String` into a helper function when you still need it in `main()`—instead, pass a shared reference `&str` or `&String`.
+<CodeComparison
+  leftTitle="Trying to keep two owners via assignment (E0382)"
+  leftCode={`fn print_len(s: String) {
+    println!("{}", s.len());
+}
+fn main() {
+    let name = String::from("Cargo");
+    print_len(name);
+    print_len(name); // E0382: use of moved value \`name\`
+}`}
+  rightTitle="Pass a borrow (`&str`) to inspect without taking ownership"
+  rightCode={`fn print_len(s: &str) {
+    println!("{}", s.len());
+}
+fn main() {
+    let name = String::from("Cargo");
+    print_len(&name);
+    print_len(&name); // compiles cleanly!
+}`}
+  caption="Functions that merely read data should accept `&T` or `&str` rather than consuming ownership."
+/>
 
-## Key Takeaways
+## Practical Applications
 
-- Single owner + deterministic drop eliminates double-frees and memory leaks of owned values.
+Understanding drop order explains why mutex locks (`let guard = lock.lock();`) automatically release cleanly in reverse order of acquisition and why database transactions roll back automatically when an early `?` skips `.commit()`.
+
+## Exercises
+
+Run the `Tracer` snippet in the [Playground](/playground), then add a third variable `let _third = Tracer("third");` inside an inner `{ ... }` block. Observe how inner scope drops earlier than `main` bindings.
+
+<KnowledgeCheck
+  question="In what order does Rust drop local variables `_a` declared before `_b` in the same scope?"
+  options={[
+    "Alphabetical order (`_a` then `_b`)",
+    "Reverse order of declaration (`_b` then `_a`)",
+    "Arbitrary order decided by the runtime"
+  ]}
+  answer={1}
+  explanation="Local bindings always drop in reverse order of declaration (LIFO), ensuring later variables referencing earlier ones remain safe during teardown."
+/>
+
+<KeyTakeaways
+  items={[
+    "Every value has one owner; assignment or by-value function calls move non-Copy types.",
+    "Variables drop deterministically in reverse order of declaration at `}`.",
+    "To let a function inspect data without consuming it, pass a reference (`&T`)."
+  ]}
+/>
+
+## Further Learning
+
+- Next: [Stack and Heap](/docs/ownership/stack-heap)
+- Related: [Scope](/docs/ownership/scope), [Deref and Drop](/docs/advanced-rust/deref-drop)

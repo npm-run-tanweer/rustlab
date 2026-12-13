@@ -1,36 +1,90 @@
-# Constants
+# Constants (`const` and `static`)
 
-Constants (`const`) are values bound to a name that are evaluated at compile time and cannot be mutated.
+Constants represent values baked into your program at compile time that can **never** change. Unlike `let` bindings, `const` values require explicit type annotations and must be computable strictly during compilation.
 
-## Syntax and Rules
+## `const` vs Immutable `let` vs `static`
 
-Unlike `let`, `const` **always requires an explicit type annotation** and may be declared in any scope, including module/global scope.
+| Feature | `let x = ...` | `const X: T = ...` | `static X: T = ...` |
+|---------|---------------|--------------------|---------------------|
+| Type annotation | Optional (inferred) | Mandatory | Mandatory |
+| Mutability | Allowed with `let mut` | Never allowed | Unsafe if `static mut` |
+| Scope | Function / block | Any scope (including global) | Global |
+| Memory address | Stack slot | Inlined wherever used (no fixed address guarantee) | Fixed memory address in binary |
+| Evaluation time | Runtime (or optimized) | Compile time (CTFE) | Compile time |
+
+## Internal Working: Compile-Time Function Evaluation (CTFE)
+
+When `rustc` sees `const TIMEOUT_MS: u64 = 5 * 1_000;`, its **const evaluator** computes `5000` at compile time and inlines the constant wherever referenced—zero runtime multiplication occurs. Because constants may be inlined across call sites, taking `&TIMEOUT_MS` is not guaranteed to point to a single unique address across compilation units (unlike `static`).
+
+<CompilationPipeline step="all" />
+
+## Examples (Rust 2021)
 
 ```rust
-const MAX_RETRIES: u32 = 5;
-const TIMEOUT_MS: u64 = 1_500 * 2;
+const MAX_PAYLOAD_BYTES: usize = 4 * 1024 * 1024; // 4 MiB
+const DEFAULT_HOST: &str = "127.0.0.1";
+
+const fn seconds_to_millis(secs: u64) -> u64 {
+    secs * 1_000
+}
+
+const REQUEST_TIMEOUT_MS: u64 = seconds_to_millis(15);
 
 fn main() {
-    println!("Max retries: {MAX_RETRIES}, timeout: {TIMEOUT_MS}ms");
+    println!("host={DEFAULT_HOST}, max_bytes={MAX_PAYLOAD_BYTES}, timeout_ms={REQUEST_TIMEOUT_MS}");
 }
 ```
 
 ### Expected Output
 
 ```text
-Max retries: 5, timeout: 3000ms
+host=127.0.0.1, max_bytes=4194304, timeout_ms=15000
 ```
 
-## Internal Working
-
-The compiler evaluates constant expressions via CTFE (Compile-Time Function Evaluation) and inlines the resulting literal wherever the constant is used, meaning a `const` has no fixed memory address unless explicitly borrowed.
+Notice `const fn seconds_to_millis`: Rust lets pure functions marked `const fn` execute at compile time to compute constant configurations cleanly.
 
 ## Common Mistakes
 
-- **Omitting the type**: `const X = 10;` fails because Rust never infers types for `const` or `static`.
-- **Using runtime values**: `const NOW = std::time::Instant::now();` fails because `const` requires a compile-time constant expression.
+<CodeComparison
+  leftTitle="Missing type or calling runtime function"
+  leftCode={`const LIMIT = 100; // error: missing type
+const LEN: usize = String::from("hi").len();
+// error[E0015]: cannot call non-const fn \`String::from\` in constants`}
+  rightTitle="Explicit type + const expression"
+  rightCode={`const LIMIT: usize = 100;
+const LABEL: &str = "hi";
+const LEN: usize = LABEL.len(); // str::len is const fn!`}
+  caption="Constants always need `: Type` and expressions evaluable at compile time."
+/>
 
-## Key Takeaways
+## Practical Applications
 
-- Use `SCREAMING_SNAKE_CASE` and explicit types for `const`.
-- `const` expressions are computed at compile time and inlined.
+Define protocol limits (`MAX_FRAME_SIZE`), fixed lookup arrays, mathematical constants, and bitflags cleanly at module or crate root with `SCREAMING_SNAKE_CASE`.
+
+## Exercises
+
+Write a `const fn mb_to_bytes(mb: usize) -> usize` in the [Playground](/playground) and define `const CACHE_BYTES: usize = mb_to_bytes(64);`, then verify `CACHE_BYTES` prints `67108864`.
+
+<KnowledgeCheck
+  question="What happens if you try to declare `const PORT = 8080;` without writing `: u16`?"
+  options={[
+    "Rust infers `i32` just like `let PORT = 8080;`",
+    "Compilation fails because `const` declarations always require an explicit type annotation",
+    "It automatically promotes to `static`"
+  ]}
+  answer={1}
+  explanation="Unlike `let`, `const` items require explicit types so public API contracts and compile-time sizes remain unambiguous."
+/>
+
+<KeyTakeaways
+  items={[
+    "`const` values are computed at compile time, require an explicit type annotation, and cannot be mutated.",
+    "Use `const fn` for reusable compile-time calculations.",
+    "Use `static` only when you genuinely need a single fixed memory address across the binary."
+  ]}
+/>
+
+## Further Learning
+
+- Next: [Shadowing](/docs/fundamentals/shadowing)
+- Reference: [Rust Reference — Constant Items](https://doc.rust-lang.org/reference/items/constant-items.html)

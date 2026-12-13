@@ -1,34 +1,31 @@
 # Your First Project
 
-With `rustup` and `cargo` installed, let's create a complete Cargo project, add structure, write unit tests, and run it.
+With `rustup` and `cargo` installed, building a small multi-function project with unit tests shows how Rust structures code cleanly right from day one.
 
-## Creating the Project
+## Creating and Structuring the Crate
 
 ```bash
 cargo new greeter
 cd greeter
 ```
 
-Cargo generates:
+<CargoArchitectureDiagram kind="testing" />
 
-```text
-greeter/
-├── Cargo.toml
-└── src/
-    └── main.rs
-```
-
-## Writing Structured Code
-
-Replace `src/main.rs` with a small program that separates greeting formatting from `main()`:
+Open `src/main.rs` and separate business formatting logic from `main()`:
 
 ```rust
 fn format_greeting(name: &str) -> String {
-    format!("Welcome to RustLab, {name}!")
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        String::from("Welcome to RustLab, guest!")
+    } else {
+        format!("Welcome to RustLab, {trimmed}!")
+    }
 }
 
 fn main() {
-    let message = format_greeting("Ferris");
+    let guest = "  Ferris ";
+    let message = format_greeting(guest);
     println!("{message}");
 }
 
@@ -37,41 +34,71 @@ mod tests {
     use super::*;
 
     #[test]
-    fn formats_expected_greeting() {
-        assert_eq!(format_greeting("Ferris"), "Welcome to RustLab, Ferris!");
+    fn trims_whitespace_in_greeting() {
+        assert_eq!(format_greeting(" Ferris "), "Welcome to RustLab, Ferris!");
+    }
+
+    #[test]
+    fn falls_back_on_blank_input() {
+        assert_eq!(format_greeting("   "), "Welcome to RustLab, guest!");
     }
 }
 ```
 
-### Expected Output
+### Expected Output (`cargo run`)
 
 ```text
 Welcome to RustLab, Ferris!
 ```
 
-## Running and Testing
+### Expected Output (`cargo test`)
 
-```bash
-cargo run
-cargo test
+```text
+running 2 tests
+test tests::falls_back_on_blank_input ... ok
+test tests::trims_whitespace_in_greeting ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored
 ```
 
-- `cargo run` compiles `src/main.rs` in debug mode and executes the resulting binary.
-- `cargo test` compiles the `#[cfg(test)]` module and verifies `formats_expected_greeting`.
+## Internal Working: `&str` Input -> Owned `String` Output
 
-## Internal Working
+Notice the function signature `fn format_greeting(name: &str) -> String`:
+- **Parameter (`&str`)**: Borrows read-only UTF-8 text (`"  Ferris "` lives in static binary memory, or inside any caller `String`). Zero allocation happens when calling the function!
+- **Return (`String`)**: `format!` allocates a brand-new owned UTF-8 `String` on the heap and moves ownership cleanly out to `main::message`.
+- **`#[cfg(test)]`**: Conditional compilation excludes test functions completely from production `cargo build --release` binaries.
 
-1. **Cargo manifest**: `Cargo.toml` defines package metadata, Rust edition (`2021` or `2024`), and crate dependencies.
-2. **Fast type-checking**: Use `cargo check` during active editing to verify borrow checking and types without spending time emitting machine code.
-3. **Release optimization**: Use `cargo build --release` when benchmarking or shipping binaries.
+<StackHeapDiagram preset="string-basic" />
 
 ## Common Mistakes
 
-- **Running `rustc main.rs` inside a Cargo project with dependencies**: Always use `cargo run` or `cargo build` so Cargo links crates from `Cargo.toml`.
-- **Forgetting `cargo test`**: Keep unit tests right next to functions in `#[cfg(test)] mod tests`.
+- **Accepting `&String` instead of `&str`**: `&str` accepts both `&String` (via `Deref` coercion) and `&"literal"`, whereas `&String` rejects `&"literal"`.
+- **Running `rustc src/main.rs` directly inside a Cargo project**: Direct `rustc` ignores `Cargo.toml` dependencies and edition settings—always prefer `cargo run`, `cargo check`, and `cargo test`.
 
-## Key Takeaways
+## Practical Exercise
 
-- Use `cargo new <name>` for new projects.
-- Prefer `cargo check` for rapid compiler feedback and `cargo test` to verify behavior.
-- Continue to [Variables and Mutability](/docs/fundamentals/variables).
+Add a third unit test in `mod tests` verifying Unicode input like `"🦀 Rustacean"`, run `cargo test`, and format the file with `cargo fmt`. Or try editing `format_greeting` inside the [Playground](/playground).
+
+<KnowledgeCheck
+  question="Why does `#[cfg(test)]` wrap the unit test module in `src/main.rs`?"
+  options={[
+    "To compile tests only when running `cargo test`, omitting test code from release binaries",
+    "To allow mutable global variables inside tests",
+    "To enable nightly Rust syntax automatically"
+  ]}
+  answer={0}
+  explanation="`#[cfg(test)]` is conditional compilation: `cargo build` skips compiling the module, keeping final binaries lean."
+/>
+
+<KeyTakeaways
+  items={[
+    "Accept `&str` in read-only string helpers and return owned `String` values when constructing new text.",
+    "Co-locate unit tests inside `#[cfg(test)] mod tests` right beside your functions.",
+    "Use `cargo check`, `cargo test`, and `cargo fmt` as your core workflow loop."
+  ]}
+/>
+
+## Further Learning
+
+- Next module: [Variables and Mutability](/docs/fundamentals/variables)
+- Guide: [Cargo Testing](/docs/cargo/testing)

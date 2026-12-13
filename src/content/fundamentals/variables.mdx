@@ -1,45 +1,100 @@
 # Variables and Mutability
 
-In Rust, variable bindings are **immutable by default**. This design nudges code toward predictable state transitions and makes concurrent sharing safer.
+In Rust, variable bindings are **immutable by default**. Once a value is bound to a name with `let`, it cannot be modified unless you explicitly opt in with `let mut`.
 
-## Immutable vs Mutable Bindings
+## Why Immutable by Default?
 
-Use `let` for immutable bindings and `let mut` when a binding needs to be reassigned or mutated in place.
+Mutability defaults matter because shared state bugs often come from silent modifications far away from where a variable was declared. Marking mutation explicitly with `let mut` documents intent for both human readers and the compiler's borrow checker.
+
+## Conceptual Model & Internal Working
+
+- **Stack Storage**: Local scalar bindings (`let x = 10`) typically live directly in CPU registers or stack slots (zero heap allocation).
+- **Compile-Time Tracking**: `mut` carries **zero runtime cost**. During the MIR borrow-checking phase, `rustc` checks whether writes or `&mut` borrows target a `mut` binding; compiled machine code contains no "mutability flag".
+
+<StepByStepExample
+  title="Immutable vs Mutable Reassignment"
+  codeLines={[
+    "fn main() {",
+    "    let fixed = 10;",
+    "    let mut attempts = 0;",
+    "    attempts += fixed;",
+    "    println!(\"{fixed}, {attempts}\");",
+    "}"
+  ]}
+  steps={[
+    { line: "L2", state: "fixed = 10 (immutable)", explanation: "`fixed` cannot be reassigned or mutably borrowed anywhere in its scope." },
+    { line: "L3", state: "attempts = 0 (mutable)", explanation: "`let mut` allows modifying `attempts` cleanly inside `main`." },
+    { line: "L4", state: "attempts = 10", explanation: "`attempts += fixed` mutates the slot in place." },
+    { line: "L5", state: "stdout: 10, 10", explanation: "Reads both bindings safely without heap allocation." }
+  ]}
+/>
+
+## Minimal & Practical Examples (Rust 2021)
 
 ```rust
 fn main() {
-    let fixed = 10;
-    let mut counter = 0;
-    counter += fixed;
-    println!("fixed = {fixed}, counter = {counter}");
+    let server_port = 8080;       // immutable configuration
+    let mut active_conns = 0_u32; // mutable counter
+
+    active_conns += 1;
+    active_conns += 2;
+
+    println!("Listening on :{server_port} (active: {active_conns})");
 }
 ```
 
 ### Expected Output
 
 ```text
-fixed = 10, counter = 10
+Listening on :8080 (active: 3)
 ```
-
-## Internal Working
-
-`rustc` tracks mutability at compile time in the MIR (Mid-level Intermediate Representation). There is zero runtime penalty for `mut`—it simply enables assignments and `&mut` borrows during borrow checking.
 
 ## Common Mistakes
 
-Reassigning an immutable binding triggers **E0384**:
+<CodeComparison
+  leftTitle="Reassigning immutable variable (E0384)"
+  leftCode={`fn main() {
+    let retries = 3;
+    retries = 4;
+    // error[E0384]: cannot assign twice to immutable variable \`retries\`
+}`}
+  rightTitle="Explicit mutability with let mut"
+  rightCode={`fn main() {
+    let mut retries = 3;
+    retries = 4;
+    println!("retries = {retries}");
+}`}
+  caption="Add `mut` when a binding genuinely changes state across statements."
+/>
 
-```rust
-let x = 5;
-x = 6; // error[E0384]: cannot assign twice to immutable variable `x`
-```
+## Practical Applications
 
-## Practical Exercise
+Use immutable `let` for parsed request parameters, configuration values, and computed intermediates; reserve `let mut` for accumulators, reusable buffers (`String::new()`, `Vec::new()`), and state-machine cursors.
 
-Declare an immutable `base_port` set to `8080` and a mutable `attempts` counter starting at `0`, increment it twice, and print both values.
+## Exercises
 
-## Key Takeaways
+In the [Playground](/playground), create an immutable `max_retries = 3` and a mutable `attempt = 0`. Loop until `attempt == max_retries`, printing each attempt.
 
-- Bindings default to immutable with `let`.
-- Opt into mutation explicitly with `let mut`.
-- Immutability is enforced at compile time with zero runtime cost.
+<KnowledgeCheck
+  question="What runtime overhead does adding `mut` to `let mut count = 0` introduce?"
+  options={[
+    "It allocates `count` on the heap instead of the stack",
+    "Zero — mutability is verified purely at compile time",
+    "It inserts atomic locks around every write"
+  ]}
+  answer={1}
+  explanation="`mut` is purely a compile-time property enforced during type and borrow checking; generated machine code uses ordinary stack/register writes."
+/>
+
+<KeyTakeaways
+  items={[
+    "`let` bindings are immutable by default; opt into in-place mutation with `let mut`.",
+    "Compiler error `E0384` prevents accidental reassignment to immutable bindings.",
+    "Read next: [Constants](/docs/fundamentals/constants) and [Shadowing](/docs/fundamentals/shadowing)."
+  ]}
+/>
+
+## Further Learning
+
+- Next: [Constants](/docs/fundamentals/constants)
+- Official reference: [The Rust Book — Variables and Mutability](https://doc.rust-lang.org/book/ch03-01-variables-and-mutability.html)

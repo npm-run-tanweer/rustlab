@@ -1,36 +1,201 @@
 # Mutable References
 
-A **mutable reference** (`&mut T`) grants exclusive write access to a value without transferring ownership.
+Reading data via `&T` gets you far, but real programs need to update state in place—appending bytes to a buffer, incrementing counters, sorting vectors, or updating structs—without reallocating or cloning on every change.
 
-## Mutating in Place
+Rust enables safe in-place mutation through **mutable references** (`&mut T`), paired with one strict rule: **a mutable reference is always exclusive**.
+
+## Introduction: Exclusive Write Access
+
+A **mutable reference** (`&mut T`) grants temporary **read and write** permission to a value owned by a `mut` binding, while guaranteeing that **no other reference (`&T` or `&mut T`) or direct access path** observes that value concurrently.
+
+Before reading:
+- [References and Borrowing](/docs/ownership/references)
+- [Variables and Mutability](/docs/fundamentals/variables)
+
+---
+
+## Conceptual Explanation
+
+### Mutating in Place Without Moving Ownership
 
 ```rust
-fn append_crab(s: &mut String) {
-    s.push_str(" 🦀");
+// Rust 2021
+fn append_suffix(buf: &mut String, tag: &str) {
+    buf.push_str(tag);
 }
 
 fn main() {
-    let mut label = String::from("Rust");
-    append_crab(&mut label);
-    println!("{label}");
+    let mut service = String::from("auth");
+    append_suffix(&mut service, "-v2");
+    println!("Updated service name: {service}");
 }
 ```
 
 ### Expected Output
 
 ```text
-Rust 🦀
+Updated service name: auth-v2
 ```
+
+Notice the two explicit opt-ins required by Rust:
+1. The owner must be declared `let mut service` (explicit mutability at the owner).
+2. Both the call site (`&mut service`) and parameter signature (`&mut String`) visibly mark mutation. Someone reading `main()` can tell immediately which function calls are allowed to modify `service`.
+
+### Why Exclusivity Matters: Preventing Iterator Invalidation
+
+Why won't Rust let you hold `&v[0]` while also calling `&mut v`? Consider what happens if `v.push(99)` exceeds the `Vec`'s capacity:
+
+1. `Vec::push` allocates a **new, larger heap buffer**, copies the elements, and **frees the old buffer**.
+2. Any pre-existing `&v[0]` pointer into the old buffer would immediately become a **dangling pointer (use-after-free)**!
+
+In C++, this is a classic undefined behavior trap. In Rust, requiring `&mut Vec<T>` to be **exclusive** rejects this entire bug class at compile time:
+
+<CodeComparison
+  leftTitle="Rejected: Alias + Mutation (E0502)"
+  leftStatus="error"
+  leftCode={`let mut nums = vec![10, 20, 30];
+let first = &nums[0];   // Shared borrow starts
+
+nums.push(40);          // ERROR E0502: mutable borrow
+                        // may reallocate nums's heap buffer!
+
+println!("{first}");    // Shared borrow still active here`}
+  rightTitle="Valid: Sequential Scopes (NLL)"
+  rightStatus="ok"
+  rightCode={`let mut nums = vec![10, 20, 30];
+let first = &nums[0];
+println!("{first}");    // Shared borrow's last use!
+
+nums.push(40);          // Safe: 'first' is no longer live
+println!("len = {}", nums.len());`}
+  caption="Exclusivity prevents use-after-reallocation bugs when containers resize on the heap."
+/>
+
+---
 
 ## Internal Working
 
-Because `&mut T` is **exclusive** (no other `&T` or `&mut T` to the same value may be active concurrently), the compiler guarantees that mutations never race or invalidate iterators/pointers held elsewhere.
+1. **Exclusive Aliasing Guarantees (`noalias`):**
+   - At the LLVM IR level, `&mut T` gives the compiler strong aliasing guarantees (`noalias`): while an `&mut T` is active, no other accessible pointer reads or writes the same memory bytes.
+   - That safety invariant lets Rust prevent **data races**, **iterator invalidation**, and **aliased partial mutations**, while unlocking register caching and load/store reordering optimizations.
+2. **Temporarily Freezing the Owner:**
+   - While `r = &mut x` is active, you cannot even read `x` directly (`println!("{x}")`), because `r` holds **the sole active permission** to access `x` until `r`'s last use.
+3. **Reborrowing (`&mut *r`):**
+   - When you pass an `r: &mut String` to a helper function `fn log_and_trim(s: &mut String)`, Rust doesn't consume `r` permanently; it inserts an implicit **reborrow** (`&mut *r`) for the duration of the inner call, suspending `r`'s own access until the call returns!
+
+---
+
+## Visual Explanation: Exclusivity & Reborrowing
+
+Explore how an exclusive mutable reference freezes other paths, and how reborrowing temporarily delegates exclusive access:
+
+<BorrowingExplorer preset="reborrow" />
+
+---
+
+## Disjoint Struct Fields and Split Slices
+
+The borrow checker tracks permissions per **struct field** when accessing fields directly, and `slice::split_at_mut` splits a slice safely when indices are checked at runtime:
+
+```rust
+// Rust 2021
+struct Window {
+    width: u32,
+    height: u32,
+}
+
+fn main() {
+    // 1. Disjoint struct fields can be borrowed mutably at the same time
+    let mut win = Window { width: 800, height: 600 };
+    let w = &mut win.width;
+    let h = &mut win.height;
+    *w += 100;
+    *h += 50;
+    println!("{}x{}", win.width, win.height);
+
+    // 2. Splitting a mutable slice into non-overlapping halves
+    let mut items = [1, 2, 3, 4];
+    let (left, right) = items.split_at_mut(2);
+    left[0] = 10;
+    right[1] = 40;
+    println!("{items:?}");
+}
+```
+
+### Expected Output
+
+```text
+900x650
+[10, 2, 3, 40]
+```
+
+*(Note: Unlike fields, Rust cannot statically prove `v[i]` and `v[j]` don't alias inside a function, so methods like `split_at_mut` wrap carefully verified `unsafe` pointer splitting behind a safe API.)*
+
+---
 
 ## Common Mistakes
 
-Borrowing the same variable mutably twice at the same time triggers **E0499** (`cannot borrow as mutable more than once at a time`).
+### 1. Double Mutable Borrow (`E0499`)
 
-## Key Takeaways
+```rust
+let mut count = String::from("1");
+let a = &mut count;
+let b = &mut count; // E0499: cannot borrow `count` as mutable more than once at a time
+a.push('0');
+b.push('2');
+```
 
-- `&mut T` requires a `mut` binding and grants exclusive mutable access.
-- Exclusivity eliminates data races at compile time.
+**Why it fails:** Both `a` and `b` are live simultaneously (`a` is used after `b` is created).  
+**Fix:** Finish using `a` before creating `b`, or mutate sequentially without overlapping lifetimes.
+
+### 2. Forgetting `mut` on the Binding (`E0596`)
+
+```rust
+let name = String::from("Ferris");
+let r = &mut name; // E0596: cannot borrow `name` as mutable, as it is not declared as mutable
+```
+
+**Fix:** Declare `let mut name = ...;`.
+
+---
+
+## Practical Applications
+
+- **Builder & state-machine updates:** `fn update(&mut self, event: Event)` guarantees zero concurrent interference during state transitions.
+- **Buffer reuse in hot loops:** Passing `buf: &mut String` or `&mut Vec<u8>` into parsers and formatters lets you clear and reuse one heap allocation across millions of iterations.
+
+---
+
+## Exercises
+
+1. Write a `swap_ends(slice: &mut [i32])` function (using `slice.swap` or `split_at_mut`) that swaps the first and last elements if `slice.len() >= 2`.
+2. Modify an existing `struct Point { x: i32, y: i32 }` using two separate `&mut` variables bound to `p.x` and `p.y` simultaneously, verifying disjoint field borrowing works.
+
+<KnowledgeCheck
+  question="Why does Rust reject calling `v.push(4)` while holding `let first = &v[0]` and later printing `first`?"
+  options={[
+    "Vec does not implement the Copy trait",
+    "`push` requires `&mut v` and could reallocate the heap buffer, leaving `first` dangling",
+    "Slice indexing always moves ownership out of the vector",
+    "A vector can only ever be borrowed immutably once"
+  ]}
+  answer={1}
+  explanation="Because `Vec::push` may reallocate and free the backing heap array, holding an active `&v[0]` across `push(&mut v)` would risk a use-after-free. The borrow checker catches this as E0502."
+  conceptLink="/docs/ownership/borrowing-rules"
+  conceptLabel="Next: Borrowing Rules & NLL"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "`&mut T` grants exclusive read/write permission—no other `&T` or `&mut T` to the same place may overlap.",
+    "Exclusivity prevents iterator invalidation, use-after-reallocation, and data races at compile time.",
+    "Disjoint struct fields (`&mut s.a` and `&mut s.b`) can be borrowed mutably at the same time.",
+    "Passing an `&mut T` to a function creates an automatic temporary reborrow rather than consuming the caller's reference."
+  ]}
+/>
+
+**Next:** [Borrowing Rules](/docs/ownership/borrowing-rules) · [Dangling References](/docs/ownership/dangling-references) · **Reference:** [The Rust Book Ch. 4.2](https://doc.rust-lang.org/book/ch04-02-references-and-borrowing.html)

@@ -1,29 +1,167 @@
 # Collections: Strings
 
-Rust distinguishes between `String` (owned, heap-allocated, UTF-8 buffer) and `&str` (borrowed UTF-8 string slice).
+Strings trip up learners coming from Python, JS, or C because Rust refuses to sweep two messy truths under the rug:
 
-## UTF-8 & Concatenation
+1. **Ownership vs Borrowing:** Who owns the string's bytes and is responsible for freeing them?
+2. **UTF-8 Encoding:** Characters in human text (`'A'`, `'é'`, `'🦀'`) do **not** all fit in 1 byte!
+
+Rust makes both explicit by distinguishing **`String`** from **`&str`** and guaranteeing **100% valid UTF-8** at all times.
+
+## Introduction: `String` vs `&str`
+
+| Type | Ownership | Mutability | Memory Representation | Typical Use |
+|---|---|---|---|---|
+| `String` | **Owns** its heap buffer | Growable (`push_str`, `clear`) | `(ptr, len, capacity)` = 24B on stack + heap UTF-8 bytes | Building, storing in structs, returning owned text |
+| `&str` | **Borrows** UTF-8 bytes | Immutable view (unless `&mut str`) | `(ptr, len)` = 16B fat pointer into `.rodata`, stack, or heap `String` | Function parameters, string literals (`"hi"`), zero-copy slicing |
+
+Prerequisites before continuing:
+- [Slices](/docs/ownership/slices)
+- [Vectors](/docs/data-structures/vectors)
+
+---
+
+## Conceptual Explanation
+
+### Building, Slicing, and Iterating Safely
 
 ```rust
+// Rust 2021
+fn greet(target: &str) -> String {
+    format!("Hello, {target}!")
+}
+
 fn main() {
-    let mut s = String::from("Hello");
-    s.push_str(", Rustacean");
-    let combined = format!("{s}!");
-    println!("{combined} (chars={}, bytes={})", combined.chars().count(), combined.len());
+    // 1. Owned String on the heap
+    let mut s = String::from("Rust");
+    s.push(' ');
+    s.push_str("🦀");
+
+    // 2. Borrowed `&str` via Deref coercion
+    let greeting = greet(&s);
+    println!("{greeting}");
+
+    // 3. UTF-8 byte length vs Unicode scalar value count
+    let crab = "🦀!";
+    println!("bytes={}, chars={}", crab.len(), crab.chars().count());
+
+    for (byte_idx, ch) in crab.char_indices() {
+        println!("  byte[{byte_idx}] -> '{ch}'");
+    }
 }
 ```
 
 ### Expected Output
 
 ```text
-Hello, Rustacean! (chars=17, bytes=17)
+Hello, Rust 🦀!
+bytes=5, chars=2
+  byte[0] -> '🦀'
+  byte[4] -> '!'
 ```
 
-## Internal Working
+Notice `'🦀'` takes **4 bytes** (`0..4`) while `'!'` takes **1 byte** (`4..5`), so `"🦀!".len() == 5` even though it has only **2** `.chars()`!
 
-Strings are valid UTF-8 byte sequences. Indexing `s[0]` is disallowed because a single `char` can occupy 1 to 4 bytes; iterate with `.chars()` or `.bytes()` instead.
+---
 
-## Key Takeaways
+## Internal Working: Why `s[0]` Does Not Compile
 
-- Prefer `format!` for readable string assembly.
-- Use `.chars()` when counting or iterating Unicode characters.
+Under the hood, a `String` is simply a thin wrapper around `Vec<u8>` with one invariant enforced across its API: **the bytes are always valid UTF-8**.
+
+Why doesn't Rust let you write `let c = s[0];`?
+1. Returning byte `0` (`u8`) would mislead callers—for `"नमस्ते"` or `"🦀"`, byte `0` is just an incomplete UTF-8 leading byte, not the first letter!
+2. Returning the *n*-th Unicode scalar (`char`) in O(1) time is impossible in UTF-8 without scanning preceding variable-width bytes (O(n) work), and `[]` indexing promises O(1) cost.
+
+So Rust asks you to state your intent clearly:
+- `.bytes()` → iterate raw UTF-8 bytes (`u8`)
+- `.chars()` → iterate Unicode scalar values (`char`, 4 bytes each)
+- `.get(0..4)` → slice safely by byte boundaries returning `Option<&str>`
+
+---
+
+## Visual Explanation: `String` Ownership vs `&str` View
+
+Compare how `String` owns `(ptr, len, cap)` on the stack pointing to the heap, while `&str` holds `(ptr, len)` borrowing either a literal in binary `.rodata` or a substring of a `String`:
+
+<DataStructureDiagram kind="string-vs-str" />
+
+---
+
+## Combining Strings Without Confusion
+
+<CodeComparison
+  leftTitle="Subtle Ownership Gotcha With `+`"
+  leftStatus="neutral"
+  leftCode={`let s1 = String::from("Hello, ");
+let s2 = String::from("Rust!");
+// \`+\` calls \`Add::add(self, &str)\` -> MOVES \`s1\`!
+let s3 = s1 + &s2;
+// println!("{s1}"); // Error E0382: s1 was moved!`}
+  rightTitle="Idiomatic: format! or push_str"
+  rightStatus="ok"
+  rightCode={`let s1 = String::from("Hello, ");
+let s2 = String::from("Rust!");
+// \`format!\` borrows both inputs and builds a fresh String
+let s3 = format!("{s1}{s2}");
+println!("s1={s1} | s2={s2} | s3={s3}");`}
+  caption="Prefer `format!` when combining multiple pieces, or `push_str` when appending into one buffer."
+/>
+
+---
+
+## Common Mistakes
+
+### 1. Slicing Inside a Multi-Byte Character (`panic`)
+
+```rust
+let word = "🦀";
+let first_byte = &word[0..1]; // PANICS at runtime: byte index 1 is not a char boundary!
+```
+
+**Fix:** Use `.chars().next()` to read the first `char`, or `.get(start..end)` / `.char_indices()` for safe substring slicing.
+
+### 2. Allocating Unnecessary `String`s Everywhere
+
+Calling `.to_string()` inside loops when a function can accept `&str` causes avoidable heap allocations. Borrow `&str` downward from one owned `String` when possible, or use `Cow<'a, str>` when mutation is only occasional.
+
+---
+
+## Practical Applications
+
+- **Non-UTF-8 OS paths & raw bytes:** Since OS filenames aren't always valid UTF-8, Rust cleanly separates `OsString`/`OsStr` and `PathBuf`/`Path` from UTF-8 `String`/`str`.
+- **Zero-copy text processing:** Parsing HTTP headers, CSV rows, and config lines as `&str` keeps latency tiny and avoids GC pressure.
+
+---
+
+## Exercises
+
+1. Write `fn count_ascii_and_unicode(s: &str) -> (usize, usize)` returning `(s.len(), s.chars().count())` and test it on `"Rust 🦀 Lab"`.
+2. Safely extract the first character of any `&str` as `&str` (zero allocations) using `.char_indices()`, returning `""` on empty strings.
+
+<KnowledgeCheck
+  question="Why does `let ch = my_string[0];` fail to compile in Rust?"
+  options={[
+    "Because `String` data lives in read-only memory",
+    "Because UTF-8 characters vary from 1 to 4 bytes: raw byte `0` may not be a character, and finding the N-th `char` is O(n), so Rust requires explicit `.bytes()` or `.chars()`",
+    "Because `String` uses UTF-32 internally",
+    "Because indexing is only supported on arrays, never on heap types"
+  ]}
+  answer={1}
+  explanation="Rust strings are guaranteed valid UTF-8. Because UTF-8 is variable-width, `s[0]` would be ambiguous between raw byte `u8` and O(n) scanned `char`. Use `.chars()`, `.bytes()`, or `.char_indices()` explicitly."
+  conceptLink="/docs/data-structures/hash-maps"
+  conceptLabel="Next: Hash Maps"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "`String` owns a growable heap UTF-8 buffer `(ptr, len, capacity)`; `&str` is a borrowed fat-pointer slice `(ptr, len)`.",
+    "Always accept `&str` in function parameters so callers can pass literals, slices, or `&String` without allocation.",
+    "Rust forbids `s[i]` integer indexing because strings are variable-width UTF-8; iterate via `.chars()`, `.bytes()`, or `.char_indices()`.",
+    "Use `format!` to concatenate without moving ownership, or `push_str` to append into an existing buffer."
+  ]}
+/>
+
+**Next:** [Hash Maps](/docs/data-structures/hash-maps) · [`Error Handling`](/docs/error-handling/panic) · **Reference:** [The Rust Book Ch. 8.2](https://doc.rust-lang.org/book/ch08-02-strings.html)

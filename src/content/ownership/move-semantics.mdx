@@ -1,38 +1,104 @@
 # Move Semantics
 
-When you assign a non-`Copy` value like `String` to another variable, Rust **moves** ownership rather than deep-copying the heap buffer.
+**Move semantics** is what happens when you assign a non-`Copy` value (`let b = a;`), pass it into a function by value, or return it from a function. Rust transfers ownership cleanly at `O(1)` cost without duplicating heap allocations—and statically forbids using the old binding afterward.
 
-## Move in Action
+## Why Moves Instead of Shallow or Deep Copies?
+
+Consider two variables pointing to one heap buffer:
+- **Shallow copy (C pointer copy)**: Both variables point to `0x6010`. When both leave scope, both call `free(0x6010)` -> undefined behavior (**double-free**).
+- **Implicit deep copy**: Every `let b = a` or function pass allocates a brand-new heap buffer silently -> hidden `O(n)` performance bugs.
+- **Rust Move**: Copies the small stack header (`24 B` for `String`), moves logical ownership to `b`, and flags `a` as **moved/uninitialized** in MIR! Zero extra heap allocations, zero double-free!
+
+<OwnershipExplorer preset="function-transfer" />
+
+## Partial Moves Inside Structs & Tuples
+
+Rust tracks moves **per field** when you destructure or move out of an unguarded struct or tuple! Moving `user.email` leaves `user.name` still readable, though the whole `user` binding can no longer be moved as a single unit.
+
+## Runnable Examples (Rust 2021)
 
 ```rust
+struct User {
+    name: String,
+    age: u32, // u32 implements Copy!
+}
+
 fn main() {
-    let s1 = String::from("Rust");
-    let s2 = s1; // s1 moves into s2
-    println!("s2 = {s2}");
+    let user = User {
+        name: String::from("Ferris"),
+        age: 10,
+    };
+
+    // Partial move: `user.name` moves out, `user.age` is Copy
+    let moved_name = user.name;
+    println!("moved_name = {moved_name}, remaining age = {}", user.age);
+    // `user` as a whole cannot be used now because `user.name` was moved!
 }
 ```
 
 ### Expected Output
 
 ```text
-s2 = Rust
+moved_name = Ferris, remaining age = 10
 ```
-
-## Internal Working
-
-At runtime, `let s2 = s1;` is a shallow 24-byte copy of `(ptr, len, cap)` on the stack, paired with a compile-time invalidation of `s1`. No heap allocation occurs, and only `s2` runs `Drop`.
 
 ## Common Mistakes
 
-Using `s1` after moving it triggers **E0382**:
+<CodeComparison
+  leftTitle="Moving inside a loop without borrowing or cloning (E0382)"
+  leftCode={`fn main() {
+    let prefix = String::from("INFO:");
+    for i in 0..2 {
+        let line = format!("{prefix} #{i}");
+        consume(prefix); // moved on iteration 0 -> fails on iteration 1!
+    }
+}
+fn consume(_s: String) {}`}
+  rightTitle="Borrow with `&prefix` inside the loop"
+  rightCode={`fn main() {
+    let prefix = String::from("INFO:");
+    for i in 0..2 {
+        let line = format!("{prefix} #{i}");
+        inspect(&prefix);
+        println!("{line}");
+    }
+}
+fn inspect(_s: &str) {}`}
+  caption="Moving an outer binding on the first iteration of a loop fails because iteration 2 cannot access the moved value."
+/>
 
-```rust
-let s1 = String::from("Rust");
-let s2 = s1;
-println!("{s1}"); // error[E0382]: borrow of moved value: `s1`
-```
+## Practical Applications
 
-## Key Takeaways
+Move semantics also power **type-state patterns** (such as HTTP builders, state machines, and closing connections: `fn close(self)` consumes the connection so callers *cannot* accidentally send bytes on a closed socket!).
 
-- Moves are shallow stack copies plus compile-time invalidation of the source.
-- Move semantics prevent double-free bugs with zero runtime overhead.
+<OwnershipExplorer preset="return-ownership" />
+
+## Exercises
+
+In the [Playground](/playground), implement `struct Connection { id: u32 }` with a method `fn close(self) { println!("Closed {}", self.id); }`. Verify that calling `conn.close()` twice fails compilation with `E0382`.
+
+<KnowledgeCheck
+  question="What happens at runtime in memory when `let s2 = s1;` moves a 1 MB `String`?"
+  options={[
+    "1 MB of UTF-8 bytes are copied to a fresh heap allocation",
+    "Only the 24-byte stack metadata (`ptr`, `len`, `cap`) copies to `s2`; the 1 MB heap buffer stays untouched",
+    "A reference count is incremented atomically"
+  ]}
+  answer={1}
+  explanation="Moves are shallow stack copies (`O(1)`) paired with compile-time invalidation of `s1`, preventing double-frees with zero runtime cloning."
+  conceptLink="/docs/ownership/copy-trait"
+  conceptLabel="Next: The Copy Trait"
+/>
+
+<KeyTakeaways
+  items={[
+    "Moves transfer ownership cheaply by copying stack bytes and invalidating the source binding at compile time.",
+    "Functions taking `self` or `T` by value consume ownership cleanly (useful for `close(self)`).",
+    "Partial moves invalidate moved fields while keeping untouched `Copy` or unmoved fields accessible."
+  ]}
+/>
+
+## Further Learning
+
+- Next: [The Copy Trait](/docs/ownership/copy-trait)
+- Deep dive: [Ownership Rules](/docs/ownership/rules)

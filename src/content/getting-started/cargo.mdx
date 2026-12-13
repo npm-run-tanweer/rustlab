@@ -1,9 +1,8 @@
-import { Callout } from '@/components/ui/Callout';
-import { CodeBlock } from '@/components/ui/CodeBlock';
-
 # Cargo — Build System & Package Manager
 
 Cargo is Rust's build system, package manager, and task runner. It handles compilation, dependencies, testing, and publishing.
+
+<CargoArchitectureDiagram kind="workspace" />
 
 ## Project Structure
 
@@ -371,6 +370,24 @@ cargo build
 | Docs | `cargo doc --open` |
 | Add dep | `cargo add crate` |
 | Update deps | `cargo update` |
+
+## Common Mistakes
+
+- **Editing `Cargo.lock` by hand**: Treat `Cargo.lock` as generated output managed by Cargo (`cargo update`). Commit it for binary applications; omit it only when distributing reusable libraries.
+- **Omitting `--locked` in CI**: Pass `cargo build --locked` or `cargo test --locked` in CI pipelines to fail fast if `Cargo.lock` fell out of sync with `Cargo.toml`.
+
+<KnowledgeCheck
+  question="Should you commit `Cargo.lock` to Git for an executable application vs. a reusable library crate?"
+  options={[
+    "Commit for applications (reproducible binary builds), omit for standalone libraries",
+    "Always delete Cargo.lock before building in CI",
+    "Never commit Cargo.lock anywhere"
+  ]}
+  answer={0}
+  explanation="For binaries and services, `Cargo.lock` guarantees everyone builds identical dependency versions. For library crates, omitting it lets downstream consumers resolve fresh compatible versions cleanly."
+  conceptLink="/docs/cargo/manifest"
+  conceptLabel="Deep dive: Cargo.toml and Cargo.lock"
+/>
 
 ## Next Steps
 

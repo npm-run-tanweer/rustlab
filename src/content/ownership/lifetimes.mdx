@@ -1,36 +1,208 @@
 # Lifetimes
 
-Lifetimes tell the compiler how the scopes of multiple references relate to each other so returned references stay valid.
+In single functions, the borrow checker sees every variable's declaration and drop point directly. But once a function accepts **two or more references** and returns a reference, how can the compiler verifying the *caller* know which input reference the return value came from—without inspecting the function body at every call site?
 
-## Lifetime Annotations
+That contract between function signature and callers is what **lifetime annotations** express.
+
+## Introduction: Why Lifetimes Exist
+
+Every reference in Rust has a **lifetime**: the region of code for which that reference must remain valid.
+
+- Most lifetimes are **inferred** or **elided** by the compiler automatically.
+- Explicit annotations (`'a`, `'b`, `'static`) appear only when the relationship between input references and output references is otherwise ambiguous.
+- **Crucial rule:** Lifetime annotations **never extend or change how long any value lives at runtime**. They only describe relationships so `rustc` can prove safety locally per function.
+
+Prerequisites before continuing:
+- [Borrowing Rules](/docs/ownership/borrowing-rules)
+- [Dangling References](/docs/ownership/dangling-references)
+
+---
+
+## Conceptual Explanation
+
+### Why `longest(x: &str, y: &str) -> &str` Fails Without Annotations
+
+Consider trying to write:
 
 ```rust
+// Error E0106: missing lifetime specifier
+fn longest(x: &str, y: &str) -> &str {
+    if x.len() >= y.len() { x } else { y }
+}
+```
+
+At runtime, the return value might borrow `x` **or** borrow `y` depending on string lengths. A caller who only looks at the function signature wouldn't know whether dropping `y` invalidates the returned `&str`!
+
+Adding a generic lifetime parameter `'a` resolves the ambiguity:
+
+```rust
+// Rust 2021
 fn longest<'a>(x: &'a str, y: &'a str) -> &'a str {
     if x.len() >= y.len() { x } else { y }
 }
 
 fn main() {
-    let a = String::from("ferris");
-    let b = String::from("crab");
-    println!("Longest: {}", longest(&a, &b));
+    let outer = String::from("long string is long");
+    {
+        let inner = String::from("xyz");
+        let result = longest(outer.as_str(), inner.as_str());
+        println!("The longest string is '{result}'");
+    } // `result` ends inside this block before `inner` drops -> SAFE!
 }
 ```
 
 ### Expected Output
 
 ```text
-Longest: ferris
+The longest string is 'long string is long'
 ```
+
+What does `'a` mean mathematically?  
+`longest<'a>(x: &'a str, y: &'a str) -> &'a str` says:
+> *"For any concrete lifetime `'a` chosen at a call site, both `x` and `y` must be valid for at least `'a`, and the returned reference is guaranteed valid for `'a` (the **intersection / shorter** of the two input scopes)."*
+
+---
 
 ## Internal Working
 
-Lifetime parameter `'a` does **not** change how long values live at runtime. It expresses a constraint: the returned reference lives at most as long as the **shorter** of `x` and `y`. Simple single-input functions omit `'a` automatically via **lifetime elision**.
+### 1. Subtyping and Variance (Why Longer Lifetimes Work)
+
+Because `&'a T` is **covariant** over `'a`, passing a reference that lives *longer* (`'outer`) into a parameter expecting `'a` (`'inner`) shrinks seamlessly—meaning `'a` simply gets instantiated to the overlap of both inputs!
+
+### 2. Lifetime Elision Rules (Why Most Functions Omit `'a`)
+
+You rarely write `'a` on simple signatures because `rustc` applies three deterministic **elision rules** to input/output references before erroring:
+
+1. **Each elided input reference parameter gets its own distinct lifetime parameter:**  
+   `fn foo(x: &str, y: &str)` → `fn foo<'a, 'b>(x: &'a str, y: &'b str)`
+2. **If there is exactly one input lifetime parameter, that lifetime is assigned to all elided output references:**  
+   `fn first(s: &str) -> &str` → `fn first<'a>(s: &'a str) -> &'a str`
+3. **If there are multiple input lifetimes, one of which is `&self` or `&mut self` (a method), `self`'s lifetime is assigned to all elided output references:**  
+   `fn get(&self, key: &str) -> &str` → `fn get<'a, 'b>(&'a self, key: &'b str) -> &'a str`
+
+Only when none of Rules 2 or 3 resolve an output lifetime does `rustc` require explicit `'a` annotations.
+
+### 3. The `'static` Lifetime
+
+`'static` means a reference can remain valid for the **entire duration of the running process**:
+- String literals (`"RustLab"`), `static` globals, and intentionally leaked boxes (`Box::leak`) have `'static`.
+- Watch out: a generic bound `T: 'static` on a *type* does **not** mean "only `&'static str`"—it means "`T` owns all its data (no temporary borrows inside), so it could be kept forever if desired" (e.g., `String: 'static` is true!).
+
+---
+
+## Visual Explanation: Scope Overlap & Elision
+
+Switch between **Basic Lifetime Constraints**, **Elision Rules**, and **Dangling Violation** to see how `'a` tracks the valid intersection of input scopes:
+
+<LifetimeTimeline variant="basic" />
+
+---
+
+## Structs Holding References
+
+Any struct that stores a borrowed reference instead of an owned value must declare a lifetime parameter so an instance of the struct can never outlive the data it borrows:
+
+```rust
+// Rust 2021
+struct Excerpt<'a> {
+    part: &'a str,
+}
+
+impl<'a> Excerpt<'a> {
+    fn preview(&self) -> &'a str {
+        self.part
+    }
+}
+
+fn main() {
+    let novel = String::from("Call me Ferris. Some years ago...");
+    let first_sentence = novel.split('.').next().unwrap();
+    let excerpt = Excerpt { part: first_sentence };
+    println!("Excerpt: {}", excerpt.preview());
+}
+```
+
+### Expected Output
+
+```text
+Excerpt: Call me Ferris
+```
+
+---
 
 ## Common Mistakes
 
-Thinking `'a` extends a variable's runtime lifetime—lifetimes only describe relationships for the borrow checker.
+### 1. Trying to Extend an Inner Variable With `'a` (`E0597`)
 
-## Key Takeaways
+<CodeComparison
+  leftTitle="Rejected: Result Outlives `inner` (E0597)"
+  leftStatus="error"
+  leftCode={`let s1 = String::from("long string");
+let result;
+{
+    let s2 = String::from("xyz");
+    result = longest(s1.as_str(), s2.as_str());
+} // s2 drops here!
+println!("{result}"); // E0597: s2 does not live long enough`}
+  rightTitle="Fixed: Use Owned `String` When Escaping Scope"
+  rightStatus="ok"
+  rightCode={`fn longest_owned(x: &str, y: &str) -> String {
+    if x.len() >= y.len() { x.to_string() } else { y.to_string() }
+}
 
-- Lifetimes connect input and output reference validity.
-- `'static` denotes references valid for the entire program duration (e.g., string literals).
+let s1 = String::from("long string");
+let result = {
+    let s2 = String::from("xyz");
+    longest_owned(&s1, &s2)
+};
+println!("{result}");`}
+  caption="Even though `s1` happened to be longer at runtime, `'a` binds to the shorter scope (`s2`)."
+/>
+
+### 2. Confusing `'static` Reference Bound With Owned Types
+
+When an error says *"argument requires that borrow lives for `'static`"*, check whether you actually wanted the function/thread to **own** a `String` (`move` ownership) instead of slapping `&'static str` onto an API.
+
+---
+
+## Practical Applications
+
+- **Zero-copy deserializers (e.g., `serde`):** `struct LogLine<'a> { level: &'a str, msg: &'a str }` borrows substrings straight out of a network buffer without allocating strings.
+- **Multi-threaded spawning (`std::thread::spawn`):** Requires `'static` on the closure because a detached thread could outlive the spawning stack frame (use `std::thread::scope` when borrowing local stack data safely!).
+
+---
+
+## Exercises
+
+1. Annotate this function with the **minimum** needed lifetimes (hint: does `y` ever get returned?):  
+   `fn always_first<'a>(x: &'a str, y: &str) -> &'a str { x }` — verify why `y` does not need `'a`.
+2. Build an `ImportantLine<'a>` struct holding `line: &'a str` and `line_no: usize`, and call it on a local `String` buffer.
+
+<KnowledgeCheck
+  question="In `fn longest<'a>(x: &'a str, y: &'a str) -> &'a str`, what lifetime does the compiler assign to `'a` when `x` lives 50 lines and `y` lives 10 lines?"
+  options={[
+    "The union (50 lines), extending `y`'s runtime allocation",
+    "The intersection / overlap (the shorter 10 lines)",
+    "Always `'static`",
+    "Whichever string happens to be longer at runtime"
+  ]}
+  answer={1}
+  explanation="Because the signature must hold regardless of which branch executes at runtime, `'a` is constrained to the overlap where BOTH `x` and `y` are valid—which is at most the shorter lifetime (10 lines)."
+  conceptLink="/docs/generics-traits/lifetimes-structs"
+  conceptLabel="Deep Dive: Lifetimes in Structs & Traits"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "Lifetimes (`'a`) relate input and output reference validity; they never alter runtime lifetimes.",
+    "In `fn f<'a>(x: &'a str, y: &'a str) -> &'a str`, `'a` represents the shorter overlap of `x` and `y`.",
+    "Lifetime elision automatically infers `'a` for single-input functions and `&self` methods.",
+    "Any struct holding a reference must declare a lifetime parameter so it cannot outlive the borrowed data."
+  ]}
+/>
+
+**Next Module:** [Structs](/docs/data-structures/structs) · [Lifetimes in Structs](/docs/generics-traits/lifetimes-structs) · **Reference:** [The Rust Book Ch. 10.3](https://doc.rust-lang.org/book/ch10-03-lifetime-syntax.html)
