@@ -1,0 +1,25 @@
+# OS Threads
+
+`std::thread::spawn` creates a native operating system thread and returns a `JoinHandle<T>`.
+
+```rust
+use std::thread;
+
+fn main() {
+    let items = vec![1, 2, 3];
+    let handle = thread::spawn(move || {
+        println!("Thread owns items: {items:?}");
+    });
+    handle.join().unwrap();
+}
+```
+
+### Expected Output
+
+```text
+Thread owns items: [1, 2, 3]
+```
+
+## Key Takeaways
+
+- Use `move` closures so spawned threads own captured data rather than dangling across stack frames.

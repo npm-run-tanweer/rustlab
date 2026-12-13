@@ -1,0 +1,24 @@
+# Atomics and Memory Ordering
+
+`std::sync::atomic` provides lock-free thread-safe primitives (`AtomicUsize`, `AtomicBool`) backed by CPU atomic instructions.
+
+```rust
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+fn main() {
+    let hits = AtomicUsize::new(0);
+    hits.fetch_add(1, Ordering::Relaxed);
+    hits.fetch_add(1, Ordering::Relaxed);
+    println!("hits = {}", hits.load(Ordering::Relaxed));
+}
+```
+
+### Expected Output
+
+```text
+hits = 2
+```
+
+## Key Takeaways
+
+- Use `Ordering::SeqCst` or `Acquire/Release` when synchronizing memory beyond a single counter.

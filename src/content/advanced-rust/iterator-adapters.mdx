@@ -1,0 +1,24 @@
+# Iterator Adapters
+
+Adapters like `map`, `filter`, `enumerate`, and `take` compose zero-cost transformation pipelines.
+
+```rust
+fn main() {
+    let result: Vec<i32> = (1..=10)
+        .filter(|n| n % 2 == 0)
+        .map(|n| n * n)
+        .take(3)
+        .collect();
+    println!("{result:?}");
+}
+```
+
+### Expected Output
+
+```text
+[4, 16, 36]
+```
+
+## Internal Working
+
+`rustc` and LLVM inline and fuse iterator chains into tight machine loops with no intermediate heap allocations.

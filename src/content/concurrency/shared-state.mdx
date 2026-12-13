@@ -1,0 +1,24 @@
+# Shared State
+
+Threads can safely share mutable state when access is synchronized with `Mutex<T>` or `RwLock<T>`.
+
+```rust
+use std::sync::RwLock;
+
+fn main() {
+    let lock = RwLock::new(100);
+    let r1 = lock.read().unwrap();
+    let r2 = lock.read().unwrap();
+    println!("Concurrent readers: {r1}, {r2}");
+}
+```
+
+### Expected Output
+
+```text
+Concurrent readers: 100, 100
+```
+
+## Key Takeaways
+
+- `RwLock<T>` mirrors the borrow checker at runtime: multiple readers OR one exclusive writer.

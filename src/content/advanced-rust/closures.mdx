@@ -1,0 +1,21 @@
+# Closures
+
+Closures are anonymous functions that can capture variables from their enclosing scope.
+
+```rust
+fn main() {
+    let factor = 3;
+    let scale = |x: i32| x * factor;
+    println!("5 * 3 = {}", scale(5));
+}
+```
+
+### Expected Output
+
+```text
+5 * 3 = 15
+```
+
+## Internal Working
+
+The compiler synthesizes an anonymous struct holding only the captured bindings (by `&`, `&mut`, or by value via `move`).

@@ -1,0 +1,25 @@
+# Multiple Trait Bounds
+
+Combine multiple required traits using `+`.
+
+```rust
+use std::fmt::{Debug, Display};
+
+fn inspect<T: Debug + Display>(val: &T) {
+    println!("Display: {val} | Debug: {val:?}");
+}
+
+fn main() {
+    inspect(&"RustLab");
+}
+```
+
+### Expected Output
+
+```text
+Display: RustLab | Debug: "RustLab"
+```
+
+## Key Takeaways
+
+- Use `+` to require multiple traits simultaneously.

@@ -1,0 +1,24 @@
+# Smart Pointers: `Rc<T>`
+
+`Rc<T>` (Reference Counted) enables **multiple shared owners** of immutable data on a single thread.
+
+```rust
+use std::rc::Rc;
+
+fn main() {
+    let shared = Rc::new(String::from("Shared Graph Node"));
+    let a = Rc::clone(&shared);
+    let b = Rc::clone(&shared);
+    println!("strong count = {}, value = {a}, {b}", Rc::strong_count(&shared));
+}
+```
+
+### Expected Output
+
+```text
+strong count = 3, value = Shared Graph Node, Shared Graph Node
+```
+
+## Key Takeaways
+
+- `Rc<T>` is **not** thread-safe; use `Arc<T>` across threads.

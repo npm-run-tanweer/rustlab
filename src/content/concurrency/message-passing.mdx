@@ -1,0 +1,26 @@
+# Message Passing
+
+Rust's standard library provides multi-producer, single-consumer channels in `std::sync::mpsc`.
+
+```rust
+use std::sync::mpsc;
+use std::thread;
+
+fn main() {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        tx.send(String::from("ping from worker")).unwrap();
+    });
+    println!("Received: {}", rx.recv().unwrap());
+}
+```
+
+### Expected Output
+
+```text
+Received: ping from worker
+```
+
+## Internal Working
+
+`tx.send(val)` **moves** ownership into the channel, preventing the sender from mutating the message after sending.

@@ -1,0 +1,23 @@
+# Futures and Pin
+
+Self-referential async state machines cannot safely move in memory after being polled, so `Future::poll` accepts `Pin<&mut Self>`.
+
+```rust
+use std::pin::Pin;
+
+fn main() {
+    let mut value = String::from("pinned");
+    let pinned = Pin::new(&mut value);
+    println!("Pinned len = {}", pinned.len());
+}
+```
+
+### Expected Output
+
+```text
+Pinned len = 6
+```
+
+## Key Takeaways
+
+- `Box::pin` pins heap-allocated futures so executors can poll them safely.

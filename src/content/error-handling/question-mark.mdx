@@ -1,0 +1,34 @@
+# The ? Operator
+
+The `?` operator unwraps `Ok(v)` (or `Some(v)`) and returns `Err(e.into())` (or `None`) early from the enclosing function.
+
+## Ergonomic Early Returns
+
+```rust
+fn sum_pair(a: &str, b: &str) -> Result<i32, std::num::ParseIntError> {
+    let x: i32 = a.parse()?;
+    let y: i32 = b.parse()?;
+    Ok(x + y)
+}
+
+fn main() {
+    println!("{:?}", sum_pair("12", "30"));
+    println!("{:?}", sum_pair("12", "oops"));
+}
+```
+
+### Expected Output
+
+```text
+Ok(42)
+Err(ParseIntError { kind: InvalidDigit })
+```
+
+## Internal Working
+
+`expr?` automatically calls `From::from(err)` on the error value, allowing seamless conversion into custom or boxed error types.
+
+## Key Takeaways
+
+- `?` eliminates nested `match` pyramids while preserving full type safety.
+- `main()` itself can return `Result<(), Box<dyn std::error::Error>>`.

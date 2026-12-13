@@ -1,0 +1,30 @@
+# Error Handling Best Practices
+
+Consistent error handling separates resilient Rust services from fragile scripts.
+
+## Guidelines
+
+1. **Libraries**: Return concrete custom error enums so callers can inspect failure reasons.
+2. **Applications / CLIs**: Use contextual wrappers (like `anyhow::Context`) to explain *which* file or step failed.
+3. **Never silently ignore `Result`**: Log, propagate with `?`, or recover explicitly.
+4. **Use `.expect("reason")` only when an invariant is guaranteed by prior logic**.
+
+```rust
+fn first_env_or_default(val: Option<&str>) -> &str {
+    val.filter(|s| !s.is_empty()).unwrap_or("development")
+}
+
+fn main() {
+    println!("env = {}", first_env_or_default(Some("")));
+}
+```
+
+### Expected Output
+
+```text
+env = development
+```
+
+## Key Takeaways
+
+- Encode invariants in types so fewer error paths even exist.

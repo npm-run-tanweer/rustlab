@@ -1,0 +1,29 @@
+# Generic Functions
+
+Generic functions operate over any type `T` satisfying required trait bounds.
+
+```rust
+fn largest<T: PartialOrd>(items: &[T]) -> Option<&T> {
+    let mut best = items.first()?;
+    for item in items.iter().skip(1) {
+        if item > best {
+            best = item;
+        }
+    }
+    Some(best)
+}
+
+fn main() {
+    println!("max = {:?}", largest(&[4, 19, 7, 12]));
+}
+```
+
+### Expected Output
+
+```text
+max = Some(19)
+```
+
+## Key Takeaways
+
+- Place trait bounds like `T: PartialOrd` so the compiler knows which operations `T` supports.

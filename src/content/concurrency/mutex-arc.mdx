@@ -1,0 +1,36 @@
+# Mutex and Arc
+
+Combine `Arc<Mutex<T>>` to give multiple threads shared ownership of a synchronized value.
+
+```rust
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+fn main() {
+    let counter = Arc::new(Mutex::new(0));
+    let mut handles = Vec::new();
+
+    for _ in 0..4 {
+        let c = Arc::clone(&counter);
+        handles.push(thread::spawn(move || {
+            *c.lock().unwrap() += 1;
+        }));
+    }
+
+    for h in handles {
+        h.join().unwrap();
+    }
+
+    println!("Final counter = {}", *counter.lock().unwrap());
+}
+```
+
+### Expected Output
+
+```text
+Final counter = 4
+```
+
+## Key Takeaways
+
+- Acquire locks in a consistent order to prevent deadlocks.

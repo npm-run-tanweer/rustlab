@@ -1,0 +1,29 @@
+# where Clauses
+
+`where` clauses keep complex generic signatures readable by moving bounds after the return type.
+
+```rust
+use std::fmt::Display;
+
+fn compare_len<T, U>(a: &T, b: &U) -> bool
+where
+    T: AsRef<str> + Display,
+    U: AsRef<str> + Display,
+{
+    a.as_ref().len() > b.as_ref().len()
+}
+
+fn main() {
+    println!("longer? {}", compare_len(&"rustacean", &"ferris"));
+}
+```
+
+### Expected Output
+
+```text
+longer? true
+```
+
+## Key Takeaways
+
+- Reach for `where` whenever a function has two or more bounded generic parameters.

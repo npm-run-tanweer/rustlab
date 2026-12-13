@@ -1,0 +1,35 @@
+# Result and Recoverable Errors
+
+`Result<T, E>` models operations that can succeed with `Ok(T)` or fail with `Err(E)`.
+
+## Handling `Result`
+
+```rust
+fn parse_port(raw: &str) -> Result<u16, std::num::ParseIntError> {
+    raw.trim().parse::<u16>()
+}
+
+fn main() {
+    for input in ["8080", "abc"] {
+        match parse_port(input) {
+            Ok(port) => println!("Listening on :{port}"),
+            Err(err) => println!("Invalid port '{input}': {err}"),
+        }
+    }
+}
+```
+
+### Expected Output
+
+```text
+Listening on :8080
+Invalid port 'abc': invalid digit found in string
+```
+
+## Internal Working
+
+`Result` is marked `#[must_use]`, so the compiler warns if you call a fallible function and ignore its return value.
+
+## Key Takeaways
+
+- `Result<T, E>` makes error paths explicit in function signatures.

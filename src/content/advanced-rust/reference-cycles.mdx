@@ -1,0 +1,27 @@
+# Reference Cycles
+
+Two `Rc<RefCell<...>>` nodes pointing at each other never drop to zero strong count, leaking memory safely (without undefined behavior).
+
+```rust
+use std::cell::RefCell;
+use std::rc::{Rc, Weak};
+
+struct Node {
+    next: Option<Weak<RefCell<Node>>>,
+}
+
+fn main() {
+    let a = Rc::new(RefCell::new(Node { next: None }));
+    println!("strong={}, weak={}", Rc::strong_count(&a), Rc::weak_count(&a));
+}
+```
+
+### Expected Output
+
+```text
+strong=1, weak=0
+```
+
+## Key Takeaways
+
+- Break ownership cycles using `Weak<T>` for parent/back-references.

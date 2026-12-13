@@ -1,0 +1,32 @@
+# Traits: Defining Shared Behavior
+
+A trait defines a set of methods a type must implement—similar to interfaces in Go/Java or typeclasses in Haskell.
+
+```rust
+trait Summary {
+    fn summarize(&self) -> String;
+}
+
+struct Article { title: String }
+
+impl Summary for Article {
+    fn summarize(&self) -> String {
+        format!("Article: {}", self.title)
+    }
+}
+
+fn main() {
+    let a = Article { title: "Zero-Cost Abstractions".into() };
+    println!("{}", a.summarize());
+}
+```
+
+### Expected Output
+
+```text
+Article: Zero-Cost Abstractions
+```
+
+## Key Takeaways
+
+- Coherence (orphan rule): either the trait or the type must be local to your crate.

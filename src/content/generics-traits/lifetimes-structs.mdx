@@ -1,0 +1,26 @@
+# Lifetimes in Structs
+
+When a struct stores a reference rather than owning data, it must declare a lifetime parameter.
+
+```rust
+struct Excerpt<'a> {
+    part: &'a str,
+}
+
+fn main() {
+    let text = String::from("Call me Ferris. Some years ago...");
+    let first = text.split('.').next().unwrap();
+    let excerpt = Excerpt { part: first };
+    println!("Excerpt: {}", excerpt.part);
+}
+```
+
+### Expected Output
+
+```text
+Excerpt: Call me Ferris
+```
+
+## Key Takeaways
+
+- An instance of `Excerpt<'a>` cannot outlive the string data it borrows.

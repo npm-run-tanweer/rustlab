@@ -1,0 +1,32 @@
+# Associated Types
+
+Associated types attach output placeholder types directly to a trait, avoiding redundant generic parameters at call sites.
+
+```rust
+trait Parser {
+    type Output;
+    fn parse(&self, input: &str) -> Option<Self::Output>;
+}
+
+struct IntParser;
+impl Parser for IntParser {
+    type Output = i32;
+    fn parse(&self, input: &str) -> Option<i32> {
+        input.parse().ok()
+    }
+}
+
+fn main() {
+    println!("{:?}", IntParser.parse("2026"));
+}
+```
+
+### Expected Output
+
+```text
+Some(2026)
+```
+
+## Key Takeaways
+
+- Use associated types when there is one logical implementation per type (like `Iterator::Item`).

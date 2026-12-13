@@ -1,0 +1,33 @@
+# panic! and Unrecoverable Errors
+
+`panic!` aborts execution cleanly when a program hits an unrecoverable invariant violation or bug.
+
+## Explicit Panic vs Bounds Checks
+
+```rust
+fn divide_checked(a: i32, b: i32) -> i32 {
+    if b == 0 {
+        panic!("divisor cannot be zero");
+    }
+    a / b
+}
+
+fn main() {
+    println!("10 / 2 = {}", divide_checked(10, 2));
+}
+```
+
+### Expected Output
+
+```text
+10 / 2 = 5
+```
+
+## Internal Working
+
+By default, `panic!` **unwinds** the stack, running `Drop` destructors for all active frames so resources aren't leaked. In `Cargo.toml`, setting `panic = "abort"` skips unwinding for smaller binaries.
+
+## Key Takeaways
+
+- Reserve `panic!` for broken invariants, tests, and prototypes.
+- Return `Result<T, E>` for expected failures like I/O or invalid user input.

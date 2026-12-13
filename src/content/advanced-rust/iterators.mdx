@@ -1,0 +1,21 @@
+# Iterators
+
+Iterators in Rust are **lazy**—no work executes until a consuming method like `.collect()`, `.sum()`, or a `for` loop drives them.
+
+```rust
+fn main() {
+    let nums = [1, 2, 3, 4];
+    let total: i32 = nums.iter().sum();
+    println!("sum = {total}");
+}
+```
+
+### Expected Output
+
+```text
+sum = 10
+```
+
+## Key Takeaways
+
+- `iter()` yields `&T`, `iter_mut()` yields `&mut T`, and `into_iter()` consumes the collection yielding `T`.

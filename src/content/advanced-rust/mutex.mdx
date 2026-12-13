@@ -1,0 +1,26 @@
+# Interior Mutability: `Mutex<T>`
+
+`Mutex<T>` provides thread-safe interior mutability by wrapping the protected data inside the lock itself.
+
+```rust
+use std::sync::Mutex;
+
+fn main() {
+    let data = Mutex::new(10);
+    {
+        let mut guard = data.lock().unwrap();
+        *guard += 5;
+    } // lock automatically released when guard is dropped
+    println!("value = {}", data.lock().unwrap());
+}
+```
+
+### Expected Output
+
+```text
+value = 15
+```
+
+## Key Takeaways
+
+- In Rust, a `Mutex<T>` owns the `T` it protects—you cannot access `T` without acquiring the lock.

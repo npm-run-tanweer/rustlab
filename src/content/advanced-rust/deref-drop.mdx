@@ -1,0 +1,29 @@
+# Deref and Drop
+
+`Deref` customizes the `*` dereference operator (powering smart pointers and deref coercion), while `Drop` runs cleanup code when a value leaves scope.
+
+```rust
+struct Guard(&'static str);
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        println!("Dropping {}", self.0);
+    }
+}
+
+fn main() {
+    let _g1 = Guard("first");
+    let _g2 = Guard("second");
+}
+```
+
+### Expected Output
+
+```text
+Dropping second
+Dropping first
+```
+
+## Key Takeaways
+
+- Values drop in reverse declaration order; use `std::mem::drop(val)` to release early.

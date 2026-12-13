@@ -1,0 +1,27 @@
+# Fn, FnMut, FnOnce
+
+Every closure implements one or more of three traits based on how it uses captured variables:
+- **`FnOnce`**: Consumes captured variables (callable at least once).
+- **`FnMut`**: Mutates captured variables.
+- **`Fn`**: Borrows immutably (callable concurrently/repeatedly).
+
+```rust
+fn apply<F: Fn(i32) -> i32>(f: F, v: i32) -> i32 {
+    f(v)
+}
+
+fn main() {
+    let offset = 10;
+    println!("{}", apply(|n| n + offset, 7));
+}
+```
+
+### Expected Output
+
+```text
+17
+```
+
+## Key Takeaways
+
+- Accept `FnOnce` when a callback runs once, `FnMut` when it mutates state, and `Fn` for pure/reusable callbacks.

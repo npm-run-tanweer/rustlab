@@ -1,0 +1,24 @@
+# Interior Mutability: `RefCell<T>`
+
+`RefCell<T>` enforces Rust's borrowing rules at **runtime** instead of compile time, enabling mutation through shared `&RefCell<T>` references on a single thread.
+
+```rust
+use std::cell::RefCell;
+
+fn main() {
+    let log = RefCell::new(Vec::new());
+    log.borrow_mut().push("started");
+    log.borrow_mut().push("ready");
+    println!("entries = {:?}", log.borrow());
+}
+```
+
+### Expected Output
+
+```text
+entries = ["started", "ready"]
+```
+
+## Common Mistakes
+
+Holding an active `borrow_mut()` while calling `borrow()` or another `borrow_mut()` panics at runtime.

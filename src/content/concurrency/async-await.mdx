@@ -1,0 +1,24 @@
+# Async/Await
+
+`async fn` compiles into a state machine implementing `Future`, suspending cleanly at `.await` points without blocking an OS thread.
+
+```rust
+async fn compute(n: i32) -> i32 {
+    n * 2
+}
+
+fn main() {
+    let _future = compute(21);
+    println!("Async functions return lazy Futures until polled by an executor.");
+}
+```
+
+### Expected Output
+
+```text
+Async functions return lazy Futures until polled by an executor.
+```
+
+## Key Takeaways
+
+- Language syntax (`async`/`.await` and `Future`) is built into `core`/`std`; execution requires an async runtime like Tokio.

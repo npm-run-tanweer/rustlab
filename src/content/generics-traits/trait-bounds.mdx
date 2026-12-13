@@ -1,0 +1,25 @@
+# Trait Bounds
+
+Trait bounds constrain generic parameters to types implementing specific capabilities.
+
+```rust
+fn print_item<T: std::fmt::Display>(item: &T) {
+    println!("Item: {item}");
+}
+
+fn main() {
+    print_item(&"Ferris");
+    print_item(&42);
+}
+```
+
+### Expected Output
+
+```text
+Item: Ferris
+Item: 42
+```
+
+## Key Takeaways
+
+- `fn foo(x: &impl Display)` is convenient syntax sugar for `fn foo<T: Display>(x: &T)`.

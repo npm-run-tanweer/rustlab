@@ -1,0 +1,32 @@
+# Trait Objects
+
+When you need a heterogeneous collection of different types sharing a trait, use `dyn Trait` (dynamic dispatch).
+
+```rust
+trait Draw {
+    fn draw(&self) -> &'static str;
+}
+
+struct Button;
+struct Label;
+impl Draw for Button { fn draw(&self) -> &'static str { "[Button]" } }
+impl Draw for Label { fn draw(&self) -> &'static str { "Label" } }
+
+fn main() {
+    let ui: Vec<Box<dyn Draw>> = vec![Box::new(Button), Box::new(Label)];
+    for item in ui {
+        println!("{}", item.draw());
+    }
+}
+```
+
+### Expected Output
+
+```text
+[Button]
+Label
+```
+
+## Internal Working
+
+`&dyn Draw` or `Box<dyn Draw>` is a fat pointer `(data_ptr, vtable_ptr)`, dispatching method calls through a vtable at runtime.

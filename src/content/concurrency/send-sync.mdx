@@ -1,0 +1,24 @@
+# Send and Sync
+
+- **`Send`**: Safe to transfer ownership across thread boundaries.
+- **`Sync`**: Safe to share references (`&T`) across threads (`T: Sync` iff `&T: Send`).
+
+```rust
+fn assert_send_sync<T: Send + Sync>() {}
+
+fn main() {
+    assert_send_sync::<String>();
+    assert_send_sync::<std::sync::Arc<i32>>();
+    println!("String and Arc<i32> are both Send + Sync!");
+}
+```
+
+### Expected Output
+
+```text
+String and Arc<i32> are both Send + Sync!
+```
+
+## Key Takeaways
+
+- `Rc<T>` is neither `Send` nor `Sync`; the compiler stops cross-thread misuse automatically.

@@ -1,0 +1,25 @@
+# Unsafe Rust
+
+`unsafe` unlocks five superpowers—dereferencing raw pointers, calling `unsafe` functions, mutating `static mut`, implementing `unsafe` traits, and reading `union` fields—while keeping the rest of Rust's safety checks active.
+
+```rust
+fn main() {
+    let mut num = 5;
+    let r1 = &raw const num;
+    let r2 = &raw mut num;
+    unsafe {
+        *r2 += 10;
+        println!("raw read = {}", *r1);
+    }
+}
+```
+
+### Expected Output
+
+```text
+raw read = 15
+```
+
+## Key Takeaways
+
+- Wrap `unsafe` primitives inside minimal, well-audited safe abstractions with clear `// SAFETY:` comments.

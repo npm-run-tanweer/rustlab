@@ -1,0 +1,25 @@
+# Executors and Tokio
+
+Tokio is Rust's leading async runtime, providing a work-stealing task scheduler, async networking, timers, and sync primitives.
+
+```rust
+// With tokio in Cargo.toml:
+// #[tokio::main]
+// async fn main() {
+//     let handle = tokio::spawn(async { "task complete" });
+//     println!("{}", handle.await.unwrap());
+// }
+fn main() {
+    println!("Add tokio = {{ version = "1", features = ["full"] }} to Cargo.toml.");
+}
+```
+
+### Expected Output
+
+```text
+Add `tokio = { version = "1", features = ["full"] }` to Cargo.toml.
+```
+
+## Key Takeaways
+
+- Never call blocking std I/O or hold `std::sync::Mutex` across `.await` inside Tokio tasks.

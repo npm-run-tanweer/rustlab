@@ -1,0 +1,28 @@
+# Macros
+
+Declarative macros (`macro_rules!`) generate Rust syntax at compile time, enabling variadic utilities like `vec!` and `println!`.
+
+```rust
+macro_rules! pair_vec {
+    ($($x:expr),* $(,)?) => {{
+        let mut v = Vec::new();
+        $(v.push($x);)*
+        v
+    }};
+}
+
+fn main() {
+    let items = pair_vec![10, 20, 30];
+    println!("{items:?}");
+}
+```
+
+### Expected Output
+
+```text
+[10, 20, 30]
+```
+
+## Key Takeaways
+
+- Macros expand hygienically before type checking.

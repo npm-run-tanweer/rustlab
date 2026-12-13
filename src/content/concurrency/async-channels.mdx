@@ -1,0 +1,19 @@
+# Async Channels
+
+Async runtimes provide bounded `mpsc`, `oneshot`, `broadcast`, and `watch` channels that yield the task rather than blocking the thread.
+
+```rust
+fn main() {
+    println!("Use tokio::sync::mpsc for task queues and oneshot for single-reply RPC.");
+}
+```
+
+### Expected Output
+
+```text
+Use tokio::sync::mpsc for task queues and oneshot for single-reply RPC.
+```
+
+## Key Takeaways
+
+- Bounded channels apply natural backpressure so fast producers cannot exhaust memory.

@@ -1,0 +1,27 @@
+# Advanced Lifetime Relationships
+
+Complex APIs sometimes need lifetime subtyping (`'a: 'b`, meaning `'a` outlives `'b`) or higher-ranked trait bounds (`for<'a>`).
+
+```rust
+struct Context<'s>(&'s str);
+
+struct Parser<'c, 's: 'c> {
+    ctx: &'c Context<'s>,
+}
+
+fn main() {
+    let ctx = Context("cargo build");
+    let parser = Parser { ctx: &ctx };
+    println!("Parsing: {}", parser.ctx.0);
+}
+```
+
+### Expected Output
+
+```text
+Parsing: cargo build
+```
+
+## Key Takeaways
+
+- `'s: 'c` guarantees the underlying string slice lives at least as long as the parser's borrow of `Context`.

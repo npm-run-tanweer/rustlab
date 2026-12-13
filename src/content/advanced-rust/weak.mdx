@@ -1,0 +1,26 @@
+# Weak References
+
+`Rc::downgrade` creates a `Weak<T>` non-owning reference that does not prevent deallocation and must be upgraded via `.upgrade()` -> `Option<Rc<T>>`.
+
+```rust
+use std::rc::Rc;
+
+fn main() {
+    let strong = Rc::new(99);
+    let weak = Rc::downgrade(&strong);
+    println!("upgraded = {:?}", weak.upgrade());
+    drop(strong);
+    println!("after drop = {:?}", weak.upgrade());
+}
+```
+
+### Expected Output
+
+```text
+upgraded = Some(99)
+after drop = None
+```
+
+## Key Takeaways
+
+- Always check `weak.upgrade()` because the target may already have been dropped.

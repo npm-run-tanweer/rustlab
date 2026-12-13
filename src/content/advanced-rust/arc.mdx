@@ -1,0 +1,27 @@
+# Smart Pointers: `Arc<T>`
+
+`Arc<T>` (Atomically Reference Counted) shares read-only ownership safely across threads using atomic reference counts.
+
+```rust
+use std::sync::Arc;
+use std::thread;
+
+fn main() {
+    let config = Arc::new(String::from("prod-v1"));
+    let c2 = Arc::clone(&config);
+    let handle = thread::spawn(move || println!("worker sees: {c2}"));
+    handle.join().unwrap();
+    println!("main sees: {config}");
+}
+```
+
+### Expected Output
+
+```text
+worker sees: prod-v1
+main sees: prod-v1
+```
+
+## Key Takeaways
+
+- Combine `Arc<Mutex<T>>` when multiple threads need both shared ownership and mutation.

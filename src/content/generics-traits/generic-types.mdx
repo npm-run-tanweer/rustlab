@@ -1,0 +1,26 @@
+# Generic Data Types
+
+Generics let you parameterize structs and enums over types while keeping compile-time type safety and zero runtime overhead.
+
+```rust
+#[derive(Debug)]
+struct Pair<T, U> {
+    first: T,
+    second: U,
+}
+
+fn main() {
+    let p = Pair { first: "rust", second: 2024 };
+    println!("{p:?}");
+}
+```
+
+### Expected Output
+
+```text
+Pair { first: "rust", second: 2024 }
+```
+
+## Internal Working
+
+`rustc` performs **monomorphization**: it generates specialized concrete machine code for each concrete type combination used, so generics run as fast as hand-written types.

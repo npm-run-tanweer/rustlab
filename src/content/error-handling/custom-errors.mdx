@@ -1,0 +1,46 @@
+# Custom Error Types
+
+Defining your own error enum gives callers structured cases to match on and clean `Display` messages.
+
+## Implementing `Display` and `Error`
+
+```rust
+use std::fmt;
+
+#[derive(Debug)]
+enum ConfigError {
+    EmptyKey,
+    InvalidPort(u16),
+}
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EmptyKey => write!(f, "configuration key cannot be empty"),
+            Self::InvalidPort(p) => write!(f, "port {p} is reserved"),
+        }
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
+fn validate(key: &str, port: u16) -> Result<(), ConfigError> {
+    if key.is_empty() { return Err(ConfigError::EmptyKey); }
+    if port < 1024 { return Err(ConfigError::InvalidPort(port)); }
+    Ok(())
+}
+
+fn main() {
+    println!("{}", validate("host", 80).unwrap_err());
+}
+```
+
+### Expected Output
+
+```text
+port 80 is reserved
+```
+
+## Key Takeaways
+
+- Implement `Debug`, `Display`, and `std::error::Error` (or use `thiserror` in libraries).

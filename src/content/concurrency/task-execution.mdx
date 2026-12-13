@@ -1,0 +1,19 @@
+# Concurrent Task Execution
+
+Run multiple independent async futures concurrently using `join!` or `select!` (rather than sequential `.await` calls).
+
+```rust
+fn main() {
+    println!("tokio::join!(fetch_a(), fetch_b()) runs both concurrently; select! races them.");
+}
+```
+
+### Expected Output
+
+```text
+tokio::join!(fetch_a(), fetch_b()) runs both concurrently; select! races them.
+```
+
+## Key Takeaways
+
+- Remember: async concurrency on a single task uses `join!`; multi-core parallelism uses `tokio::spawn`.

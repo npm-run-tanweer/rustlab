@@ -1,0 +1,24 @@
+# Returning Trait Types
+
+`-> impl Trait` returns an unnameable concrete type implementing a trait—ideal for closures and iterators.
+
+```rust
+fn even_numbers(limit: u32) -> impl Iterator<Item = u32> {
+    (0..=limit).filter(|n| n % 2 == 0)
+}
+
+fn main() {
+    let evens: Vec<u32> = even_numbers(8).collect();
+    println!("{evens:?}");
+}
+```
+
+### Expected Output
+
+```text
+[0, 2, 4, 6, 8]
+```
+
+## Key Takeaways
+
+- `-> impl Trait` still requires all return paths to return the exact same concrete underlying type.

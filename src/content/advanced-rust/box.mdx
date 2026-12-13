@@ -1,0 +1,27 @@
+# Smart Pointers: `Box<T>`
+
+`Box<T>` allocates a single value on the heap while keeping a fixed-size pointer on the stack. Ideal for recursive types and trait objects.
+
+```rust
+enum List {
+    Cons(i32, Box<List>),
+    Nil,
+}
+
+fn main() {
+    let list = List::Cons(1, Box::new(List::Cons(2, Box::new(List::Nil))));
+    if let List::Cons(head, _) = list {
+        println!("head = {head}");
+    }
+}
+```
+
+### Expected Output
+
+```text
+head = 1
+```
+
+## Key Takeaways
+
+- `Box<T>` has single ownership and zero reference-counting overhead.

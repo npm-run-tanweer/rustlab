@@ -1,0 +1,22 @@
+# Concurrency Fundamentals
+
+Rust catches data races at compile time using ownership and the `Send` / `Sync` marker traits—known as **fearless concurrency**.
+
+```rust
+use std::thread;
+
+fn main() {
+    let handle = thread::spawn(|| 21 * 2);
+    println!("Result from thread: {}", handle.join().unwrap());
+}
+```
+
+### Expected Output
+
+```text
+Result from thread: 42
+```
+
+## Key Takeaways
+
+- Core primitives live in `std::thread` and `std::sync`; async runtimes like Tokio build on top of `Future`.
