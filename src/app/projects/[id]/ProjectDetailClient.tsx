@@ -1,11 +1,12 @@
 'use client';
 
-import { useState, useSyncExternalStore } from 'react';
+import { useSyncExternalStore } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Button } from '@/components/ui/Button';
+import { CodeBlock } from '@/components/ui/CodeBlock';
 import { Ferris } from '@/components/ui/Ferris';
-import { Icon, MorphingIcon } from '@/components/ui/Icon';
+import { Icon } from '@/components/ui/Icon';
 import { TopNav } from '@/components/navigation/TopNav';
 import type { ProjectItem } from '@/lib/content/projects';
 
@@ -24,7 +25,6 @@ function subscribeMilestones(cb: () => void) {
 export function ProjectDetailClient({ project }: { project: ProjectItem }) {
   const router = useRouter();
   const storageKey = `rustlab:project-milestones:${project.id}`;
-  const [copied, setCopied] = useState(false);
 
   const rawSaved = useSyncExternalStore(
     subscribeMilestones,
@@ -69,16 +69,6 @@ export function ProjectDetailClient({ project }: { project: ProjectItem }) {
       // Ignore storage errors
     }
     router.push('/playground');
-  };
-
-  const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(project.starterCode);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
-    } catch {
-      // Clipboard blocked
-    }
   };
 
   const doneCount = completed.filter(Boolean).length;
@@ -208,20 +198,12 @@ export function ProjectDetailClient({ project }: { project: ProjectItem }) {
             <h2 className="text-base font-semibold text-text-primary">
               Starter Playground Code
             </h2>
-            <div className="flex items-center gap-2">
-              <Button variant="outline" size="sm" onClick={handleCopy}>
-                <MorphingIcon active={copied} from="copy" to="check" size={14} spring="bouncy" />
-                <span>{copied ? 'Copied' : 'Copy'}</span>
-              </Button>
-              <Button size="sm" onClick={openInPlayground}>
-                <Icon name="terminal" size={14} />
-                Open in Playground
-              </Button>
-            </div>
+            <Button size="sm" onClick={openInPlayground}>
+              <Icon name="terminal" size={14} />
+              Open in Playground
+            </Button>
           </div>
-          <pre className="rounded-2xl border border-border-primary bg-bg-code p-4 overflow-x-auto font-mono text-[13px] leading-[1.65] text-text-primary">
-            <code>{project.starterCode}</code>
-          </pre>
+          <CodeBlock code={project.starterCode} language="rust" filename="src/main.rs" />
         </section>
 
         <div className="flex items-center justify-between border-t border-border-primary pt-6">

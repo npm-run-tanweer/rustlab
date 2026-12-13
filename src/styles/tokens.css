@@ -197,6 +197,9 @@
   --color-muted: var(--color-bg-tertiary);
   --color-muted-foreground: var(--color-text-secondary);
   --color-border: var(--color-border-primary);
+  --color-input: var(--color-border-primary);
+  --color-ring: var(--color-accent-primary);
+  --color-destructive: var(--color-error);
 
   --color-bg-primary: var(--color-bg-primary);
   --color-bg-secondary: var(--color-bg-secondary);

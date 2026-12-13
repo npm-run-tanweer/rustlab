@@ -2,7 +2,8 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
-import { Icon, MorphingIcon } from '@/components/ui/Icon';
+import { Icon } from '@/components/ui/Icon';
+import { CodeBlock } from '@/components/ui/CodeBlock';
 
 const cliCommands = `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 cargo new rustlab-demo
@@ -21,19 +22,8 @@ fn borrow_name(name: &str) -> String {
 
 export function InstallLabSection() {
   const [mode, setMode] = useState<'playground' | 'cli'>('playground');
-  const [copied, setCopied] = useState(false);
 
   const activeCode = mode === 'playground' ? playgroundSnippet : cliCommands;
-
-  const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(activeCode);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
-    } catch {
-      // Clipboard blocked
-    }
-  };
 
   return (
     <section
@@ -75,10 +65,7 @@ export function InstallLabSection() {
           <button
             type="button"
             aria-pressed={mode === 'playground'}
-            onClick={() => {
-              setMode('playground');
-              setCopied(false);
-            }}
+            onClick={() => setMode('playground')}
             className={`border-b-2 py-1.5 text-sm font-medium cursor-pointer transition-colors ${
               mode === 'playground'
                 ? 'border-accent text-accent'
@@ -90,10 +77,7 @@ export function InstallLabSection() {
           <button
             type="button"
             aria-pressed={mode === 'cli'}
-            onClick={() => {
-              setMode('cli');
-              setCopied(false);
-            }}
+            onClick={() => setMode('cli')}
             className={`border-b-2 py-1.5 text-sm font-medium cursor-pointer transition-colors ${
               mode === 'cli'
                 ? 'border-accent text-accent'
@@ -104,25 +88,12 @@ export function InstallLabSection() {
           </button>
         </fieldset>
 
-        <div className="overflow-hidden rounded-[10px] border border-border-primary bg-bg-primary shadow-sm">
-          <div className="flex h-11 items-center justify-between border-b border-border-primary bg-bg-tertiary px-4">
-            <span className="font-mono text-xs text-text-secondary">
-              {mode === 'playground' ? 'src/main.rs' : 'Shell'}
-            </span>
-            <button
-              type="button"
-              onClick={handleCopy}
-              aria-label={copied ? 'Copied' : 'Copy snippet'}
-              className="inline-flex h-7 items-center gap-1.5 rounded-md border border-border-primary bg-bg-primary px-2.5 text-xs font-medium text-text-primary cursor-pointer transition-colors hover:bg-bg-hover"
-            >
-              <MorphingIcon active={copied} from="copy" to="check" size={14} spring="bouncy" />
-              <span>{copied ? 'Copied' : 'Copy'}</span>
-            </button>
-          </div>
-          <pre className="m-0 overflow-x-auto p-4 font-mono text-[13px] leading-[1.75] text-text-primary bg-bg-code">
-            <code>{activeCode}</code>
-          </pre>
-        </div>
+        <CodeBlock
+          code={activeCode}
+          language={mode === 'playground' ? 'rust' : 'bash'}
+          filename={mode === 'playground' ? 'src/main.rs' : 'terminal.sh'}
+          lineNumbers
+        />
 
         <p className="mt-3 text-[13px] text-text-secondary">
           {mode === 'playground' ? (
