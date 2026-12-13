@@ -6,6 +6,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { Button } from '@/components/ui/Button';
 import { Ferris } from '@/components/ui/Ferris';
 import { Icon, MorphingIcon } from '@/components/ui/Icon';
+import { GitHubStarLink } from '@/components/navigation/GitHubStarLink';
 import { ThemeToggleButton } from '@/components/landing/ThemeToggleButton';
 import { getSidebarData } from '@/lib/content/sidebar';
 
@@ -133,15 +134,7 @@ export function TopNav({ onMenuToggle, sidebarOpen }: TopNavProps) {
 
             <ThemeToggleButton className="size-9 rounded-lg" />
 
-            <a
-              href="https://github.com/rust-lang/rust"
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label="Rust GitHub Repository"
-              className="inline-flex size-9 items-center justify-center rounded-lg border border-border-primary bg-bg-primary text-text-secondary hover:bg-bg-hover hover:text-text-primary transition-colors"
-            >
-              <Icon name="github" size={18} />
-            </a>
+            <GitHubStarLink compact />
           </div>
         </nav>
       </header>

@@ -4,6 +4,7 @@ import { useState } from 'react';
 import Link from 'next/link';
 import { Ferris } from '@/components/ui/Ferris';
 import { Icon, MorphingIcon } from '@/components/ui/Icon';
+import { GitHubStarLink } from '@/components/navigation/GitHubStarLink';
 import { ThemeToggleButton } from './ThemeToggleButton';
 
 const navLinks = [
@@ -48,15 +49,7 @@ export function LandingHeader() {
 
         <div className="flex items-center gap-2 shrink-0">
           <ThemeToggleButton />
-          <a
-            href="https://github.com/rust-lang/rust"
-            target="_blank"
-            rel="noopener noreferrer"
-            aria-label="Rust on GitHub"
-            className="hidden sm:inline-flex h-[40px] items-center gap-2 rounded-[10px] border border-border-primary bg-bg-primary px-3 text-[13px] font-medium text-text-primary no-underline shadow-[0_1px_2px_#0000000d] transition-colors hover:bg-bg-hover"
-          >
-            <Icon name="github" size={17} />
-          </a>
+          <GitHubStarLink />
           <Link
             href="/lab"
             className="inline-flex h-[40px] items-center gap-1.5 rounded-[10px] border border-[#b93810] bg-accent px-3.5 text-[13px] font-medium text-white no-underline shadow-[inset_0_1px_0_#ffffff33,0_1px_2px_#43140730] transition-transform duration-150 hover:bg-accent-hover active:scale-[0.97]"
