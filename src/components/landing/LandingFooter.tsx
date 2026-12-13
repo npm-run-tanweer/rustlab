@@ -7,8 +7,10 @@ import { Icon, MorphingIcon } from '@/components/ui/Icon';
 
 export function LandingFooter() {
   const footerRef = useRef<HTMLElement>(null);
+  const trackRef = useRef<HTMLDivElement>(null);
   const mascotRef = useRef<HTMLDivElement>(null);
   const animRef = useRef<Animation | null>(null);
+  const travelTimeRef = useRef(0);
 
   const [paused, setPaused] = useState(false);
   const [visible, setVisible] = useState(false);
@@ -36,55 +38,86 @@ export function LandingFooter() {
   }, []);
 
   useEffect(() => {
+    const track = trackRef.current;
     const mascot = mascotRef.current;
-    if (!mascot) return;
+    if (!track || !mascot) return;
 
-    // Sideways crab walk: never turns front/back — stays facing forward and TILTS sideways into/out of each burrow hole.
-    const keyframes: Keyframe[] = [
-      // Emerge sideways from left burrow hole (tilted left-side down)
-      { left: '2%', transform: 'translate(-50%, 28px) rotate(-32deg) scale(0.76)', opacity: 0, offset: 0 },
-      { left: '3.5%', transform: 'translate(-50%, 10px) rotate(-20deg) scale(0.9)', opacity: 1, offset: 0.05 },
-      { left: '6.5%', transform: 'translate(-50%, 0px) rotate(-6deg) scale(1)', opacity: 1, offset: 0.1 },
-      // Scuttle smoothly sideways left -> right across rustlab.rs
-      { left: '28%', transform: 'translate(-50%, -1px) rotate(0deg) scale(1)', opacity: 1, offset: 0.21 },
-      { left: '50%', transform: 'translate(-50%, 0px) rotate(0deg) scale(1)', opacity: 1, offset: 0.31 },
-      { left: '72%', transform: 'translate(-50%, -1px) rotate(0deg) scale(1)', opacity: 1, offset: 0.4 },
-      // Tilt right-side down and slip sideways into right burrow hole
-      { left: '93.5%', transform: 'translate(-50%, 0px) rotate(8deg) scale(1)', opacity: 1, offset: 0.44 },
-      { left: '96.5%', transform: 'translate(-50%, 10px) rotate(22deg) scale(0.88)', opacity: 0.95, offset: 0.47 },
-      { left: '98%', transform: 'translate(-50%, 28px) rotate(32deg) scale(0.76)', opacity: 0, offset: 0.5 },
-      // Brief pause inside right burrow hole (no flip)
-      { left: '98%', transform: 'translate(-50%, 28px) rotate(32deg) scale(0.76)', opacity: 0, offset: 0.54 },
-      // Emerge sideways back out of right hole (tilted right-side down -> upright)
-      { left: '96.5%', transform: 'translate(-50%, 10px) rotate(20deg) scale(0.9)', opacity: 1, offset: 0.57 },
-      { left: '93.5%', transform: 'translate(-50%, 0px) rotate(6deg) scale(1)', opacity: 1, offset: 0.61 },
-      // Scuttle smoothly sideways right -> left across rustlab.rs
-      { left: '72%', transform: 'translate(-50%, -1px) rotate(0deg) scale(1)', opacity: 1, offset: 0.71 },
-      { left: '50%', transform: 'translate(-50%, 0px) rotate(0deg) scale(1)', opacity: 1, offset: 0.81 },
-      { left: '28%', transform: 'translate(-50%, -1px) rotate(0deg) scale(1)', opacity: 1, offset: 0.9 },
-      // Tilt left-side down and slip sideways back into left burrow hole
-      { left: '6.5%', transform: 'translate(-50%, 0px) rotate(-8deg) scale(1)', opacity: 1, offset: 0.94 },
-      { left: '3.5%', transform: 'translate(-50%, 10px) rotate(-22deg) scale(0.88)', opacity: 0.95, offset: 0.97 },
-      { left: '2%', transform: 'translate(-50%, 28px) rotate(-32deg) scale(0.76)', opacity: 0, offset: 1 },
-    ];
+    const DURATION = 14500;
+    const HALF_W = 29; // half of 58px mascot width
+    let disposed = false;
 
-    const anim = mascot.animate(keyframes, {
-      duration: 14500,
-      iterations: Infinity,
-      easing: 'linear',
-    });
+    const buildAnimation = () => {
+      if (disposed) return;
+      if (animRef.current) {
+        travelTimeRef.current = Number(animRef.current.currentTime ?? 0);
+        animRef.current.cancel();
+      }
 
-    animRef.current = anim;
-    if (reduced) {
-      anim.currentTime = 14500 * 0.31;
-      anim.pause();
-    } else if (!runningRef.current) {
-      anim.pause();
-    }
+      const span = Math.max(track.clientWidth, 240);
+      const pose = (
+        ratio: number,
+        y: number,
+        deg: number,
+        scale: number,
+        opacity: number,
+        offset: number,
+        easing?: string,
+      ): Keyframe => ({
+        transform: `translate3d(${(span * ratio - HALF_W).toFixed(2)}px, ${y}px, 0) rotate(${deg}deg) scale(${scale})`,
+        opacity,
+        offset,
+        ...(easing ? { easing } : {}),
+      });
+
+      const keyframes: Keyframe[] = [
+        // Emerge sideways from left burrow hole
+        pose(0.02, 26, -28, 0.78, 0, 0, 'ease-out'),
+        pose(0.04, 10, -18, 0.9, 1, 0.045, 'ease-out'),
+        pose(0.08, 0, 0, 1, 1, 0.1, 'linear'),
+        // Silky GPU-composited sideways glide left -> right
+        pose(0.92, 0, 0, 1, 1, 0.4, 'ease-in'),
+        // Tilt right-side down and slip sideways into right hole
+        pose(0.96, 10, 18, 0.9, 1, 0.455, 'ease-in'),
+        pose(0.98, 26, 28, 0.78, 0, 0.5, 'linear'),
+        // Brief pause hidden inside right hole
+        pose(0.98, 26, 28, 0.78, 0, 0.54, 'ease-out'),
+        // Emerge sideways back out of right hole
+        pose(0.96, 10, 18, 0.9, 1, 0.585, 'ease-out'),
+        pose(0.92, 0, 0, 1, 1, 0.64, 'linear'),
+        // Silky GPU-composited sideways glide right -> left
+        pose(0.08, 0, 0, 1, 1, 0.9, 'ease-in'),
+        // Tilt left-side down and slip sideways back into left hole
+        pose(0.04, 10, -18, 0.9, 1, 0.955, 'ease-in'),
+        pose(0.02, 26, -28, 0.78, 0, 1),
+      ];
+
+      const anim = mascot.animate(keyframes, {
+        duration: DURATION,
+        iterations: Infinity,
+      });
+
+      animRef.current = anim;
+      if (reduced) {
+        anim.currentTime = DURATION * 0.25;
+        anim.pause();
+      } else {
+        anim.currentTime = travelTimeRef.current;
+        if (!runningRef.current) anim.pause();
+      }
+    };
+
+    buildAnimation();
+    const ro = new ResizeObserver(buildAnimation);
+    ro.observe(track);
 
     return () => {
-      anim.cancel();
-      animRef.current = null;
+      disposed = true;
+      ro.disconnect();
+      if (animRef.current) {
+        travelTimeRef.current = Number(animRef.current.currentTime ?? 0);
+        animRef.current.cancel();
+        animRef.current = null;
+      }
     };
   }, [reduced]);
 
@@ -207,7 +240,7 @@ export function LandingFooter() {
         </div>
 
         {/* Burrow track at wordmark baseline */}
-        <div className="relative h-10 overflow-hidden" aria-hidden="true">
+        <div ref={trackRef} className="relative h-10 overflow-hidden" aria-hidden="true">
           {/* Left burrow hole */}
           <div className="absolute bottom-0 left-0 z-10 h-4 w-12 rounded-full bg-neutral-900 dark:bg-neutral-950 ring-2 ring-border-secondary shadow-inner" />
           {/* Right burrow hole */}
@@ -218,7 +251,7 @@ export function LandingFooter() {
           {/* Pixelated walking Ferris */}
           <div
             ref={mascotRef}
-            className="absolute bottom-2 z-20 w-[58px] h-[39px] pointer-events-none"
+            className="absolute bottom-2 left-0 z-20 w-[58px] h-[39px] pointer-events-none will-change-transform"
           >
             <PixelCrabWalking size={58} walking={running} />
           </div>

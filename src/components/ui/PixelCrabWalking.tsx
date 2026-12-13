@@ -30,7 +30,6 @@ export function PixelCrabWalking({
       height={height}
       viewBox="0 0 1200 800"
       fill="none"
-      shapeRendering="crispEdges"
       aria-hidden="true"
       className={`inline-block shrink-0 select-none overflow-visible ${className}`}
     >
@@ -50,11 +49,11 @@ export function PixelCrabWalking({
         </clipPath>
       </defs>
 
-      {/* Sideways-spreading articulated crab legs (3 left, 3 right), alternating stride back and forth */}
+      {/* Sideways-spreading articulated crab legs (3 left, 3 right), smooth alternating sine stride */}
       {/* Left Top Leg — Group A */}
       <g
-        className={walking ? 'animate-[crab-leg-a_640ms_ease-in-out_infinite]' : ''}
-        style={{ transformBox: 'view-box', transformOrigin: '240px 510px' }}
+        className={walking ? 'animate-[crab-leg-a_720ms_cubic-bezier(0.37,0,0.63,1)_infinite]' : ''}
+        style={{ transformBox: 'view-box', transformOrigin: '240px 510px', willChange: 'transform' }}
       >
         <path
           d="M255,495 Q160,515 112,598 Q106,612 124,620 Q180,552 268,530 Z"
@@ -68,8 +67,8 @@ export function PixelCrabWalking({
 
       {/* Left Middle Leg — Group B */}
       <g
-        className={walking ? 'animate-[crab-leg-b_640ms_ease-in-out_infinite]' : ''}
-        style={{ transformBox: 'view-box', transformOrigin: '295px 530px' }}
+        className={walking ? 'animate-[crab-leg-b_720ms_cubic-bezier(0.37,0,0.63,1)_infinite]' : ''}
+        style={{ transformBox: 'view-box', transformOrigin: '295px 530px', willChange: 'transform' }}
       >
         <path
           d="M300,520 Q218,568 186,668 Q182,684 202,688 Q242,606 318,554 Z"
@@ -83,8 +82,8 @@ export function PixelCrabWalking({
 
       {/* Left Inner Leg — Group A */}
       <g
-        className={walking ? 'animate-[crab-leg-a_640ms_ease-in-out_infinite]' : ''}
-        style={{ transformBox: 'view-box', transformOrigin: '365px 548px' }}
+        className={walking ? 'animate-[crab-leg-a_720ms_cubic-bezier(0.37,0,0.63,1)_infinite]' : ''}
+        style={{ transformBox: 'view-box', transformOrigin: '365px 548px', willChange: 'transform' }}
       >
         <path
           d="M368,538 Q305,606 286,704 Q284,720 304,722 Q330,636 388,566 Z"
@@ -94,8 +93,8 @@ export function PixelCrabWalking({
 
       {/* Right Top Leg — Group B */}
       <g
-        className={walking ? 'animate-[crab-leg-b_640ms_ease-in-out_infinite]' : ''}
-        style={{ transformBox: 'view-box', transformOrigin: '960px 510px' }}
+        className={walking ? 'animate-[crab-leg-b_720ms_cubic-bezier(0.37,0,0.63,1)_infinite]' : ''}
+        style={{ transformBox: 'view-box', transformOrigin: '960px 510px', willChange: 'transform' }}
       >
         <path
           d="M945,495 Q1040,515 1088,598 Q1094,612 1076,620 Q1020,552 932,530 Z"
@@ -109,8 +108,8 @@ export function PixelCrabWalking({
 
       {/* Right Middle Leg — Group A */}
       <g
-        className={walking ? 'animate-[crab-leg-a_640ms_ease-in-out_infinite]' : ''}
-        style={{ transformBox: 'view-box', transformOrigin: '905px 530px' }}
+        className={walking ? 'animate-[crab-leg-a_720ms_cubic-bezier(0.37,0,0.63,1)_infinite]' : ''}
+        style={{ transformBox: 'view-box', transformOrigin: '905px 530px', willChange: 'transform' }}
       >
         <path
           d="M900,520 Q982,568 1014,668 Q1018,684 998,688 Q958,606 882,554 Z"
@@ -124,8 +123,8 @@ export function PixelCrabWalking({
 
       {/* Right Inner Leg — Group B */}
       <g
-        className={walking ? 'animate-[crab-leg-b_640ms_ease-in-out_infinite]' : ''}
-        style={{ transformBox: 'view-box', transformOrigin: '835px 548px' }}
+        className={walking ? 'animate-[crab-leg-b_720ms_cubic-bezier(0.37,0,0.63,1)_infinite]' : ''}
+        style={{ transformBox: 'view-box', transformOrigin: '835px 548px', willChange: 'transform' }}
       >
         <path
           d="M832,538 Q895,606 914,704 Q916,720 896,722 Q870,636 812,566 Z"
@@ -133,15 +132,15 @@ export function PixelCrabWalking({
         />
       </g>
 
-      {/* Upper body: spiky dome shell, raised snapping claws, eyes & smile — gently waddles as legs step */}
+      {/* Upper body: spiky dome shell, raised snapping claws, eyes & smile — smooth sway as legs step */}
       <g
-        className={walking ? 'animate-[crab-body-step_640ms_ease-in-out_infinite]' : ''}
-        style={{ transformBox: 'view-box', transformOrigin: '600px 440px' }}
+        className={walking ? 'animate-[crab-body-step_720ms_cubic-bezier(0.37,0,0.63,1)_infinite]' : ''}
+        style={{ transformBox: 'view-box', transformOrigin: '600px 440px', willChange: 'transform' }}
       >
         {/* Left pincer claw */}
         <g
-          className={walking ? 'animate-[crab-claw-left_640ms_ease-in-out_infinite]' : ''}
-          style={{ transformBox: 'view-box', transformOrigin: '260px 460px' }}
+          className={walking ? 'animate-[crab-claw-left_720ms_cubic-bezier(0.37,0,0.63,1)_infinite]' : ''}
+          style={{ transformBox: 'view-box', transformOrigin: '260px 460px', willChange: 'transform' }}
         >
           <g transform="matrix(1,0,0,1,269.796,270.778)">
             <path
@@ -153,8 +152,8 @@ export function PixelCrabWalking({
 
         {/* Right pincer claw */}
         <g
-          className={walking ? 'animate-[crab-claw-right_640ms_ease-in-out_infinite]' : ''}
-          style={{ transformBox: 'view-box', transformOrigin: '940px 460px' }}
+          className={walking ? 'animate-[crab-claw-right_720ms_cubic-bezier(0.37,0,0.63,1)_infinite]' : ''}
+          style={{ transformBox: 'view-box', transformOrigin: '940px 460px', willChange: 'transform' }}
         >
           <g transform="matrix(1,0,0,1,917.896,244.679)">
             <path

@@ -300,37 +300,28 @@
 }
 
 @keyframes crab-body-step {
-  0%   { transform: translateY(0px) rotate(-2.5deg); }
-  25%  { transform: translateY(-16px) rotate(0deg); }
-  50%  { transform: translateY(0px) rotate(2.5deg); }
-  75%  { transform: translateY(-16px) rotate(0deg); }
-  100% { transform: translateY(0px) rotate(-2.5deg); }
+  0%, 100% { transform: translateY(0px) rotate(-3deg); }
+  50%      { transform: translateY(-10px) rotate(3deg); }
 }
 
 @keyframes crab-claw-left {
   0%, 100% { transform: rotate(-4deg) translateY(0px); }
-  50%      { transform: rotate(5deg) translateY(-14px); }
+  50%      { transform: rotate(4deg) translateY(-10px); }
 }
 
 @keyframes crab-claw-right {
-  0%, 100% { transform: rotate(4deg) translateY(-14px); }
-  50%      { transform: rotate(-5deg) translateY(0px); }
+  0%, 100% { transform: rotate(4deg) translateY(-10px); }
+  50%      { transform: rotate(-4deg) translateY(0px); }
 }
 
 @keyframes crab-leg-a {
-  0%   { transform: rotate(15deg) translateY(-18px); }
-  25%  { transform: rotate(8deg) translateY(6px); }
-  50%  { transform: rotate(-15deg) translateY(6px); }
-  75%  { transform: rotate(-6deg) translateY(-20px); }
-  100% { transform: rotate(15deg) translateY(-18px); }
+  0%, 100% { transform: rotate(11deg) translateY(-12px); }
+  50%      { transform: rotate(-11deg) translateY(4px); }
 }
 
 @keyframes crab-leg-b {
-  0%   { transform: rotate(-15deg) translateY(6px); }
-  25%  { transform: rotate(-6deg) translateY(-20px); }
-  50%  { transform: rotate(15deg) translateY(-18px); }
-  75%  { transform: rotate(8deg) translateY(6px); }
-  100% { transform: rotate(-15deg) translateY(6px); }
+  0%, 100% { transform: rotate(-11deg) translateY(4px); }
+  50%      { transform: rotate(11deg) translateY(-12px); }
 }
 
 html {
