@@ -4,6 +4,13 @@ import dynamic from 'next/dynamic';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Icon, MorphingIcon } from '@/components/ui/Icon';
 import { Button } from '@/components/ui/Button';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { Ferris } from '@/components/ui/Ferris';
 import { TopNav } from '@/components/navigation/TopNav';
 import {
@@ -179,9 +186,8 @@ export default function PlaygroundClient() {
       setProvenance({
         kind: 'client-wasi',
         label: 'Executed Client-Side as Precompiled WASM Module (Web Worker)',
-        detail: `${matchedWasi.id}.wasm (${result.artifactBytes} B) · ${
-          result.fromIndexedDbCache ? 'IndexedDB Cache' : 'Fresh Download'
-        } · 5s Worker timeout`,
+        detail: `${matchedWasi.id}.wasm (${result.artifactBytes} B) · ${result.fromIndexedDbCache ? 'IndexedDB Cache' : 'Fresh Download'
+          } · 5s Worker timeout`,
         durationMs: result.durationMs,
         cached: result.fromIndexedDbCache,
       });
@@ -289,7 +295,7 @@ export default function PlaygroundClient() {
     <div className="min-h-screen bg-bg-primary flex flex-col">
       <TopNav />
 
-      <main className="flex-1 flex flex-col p-4 lg:py-8 max-w-[936px] mx-auto w-full">
+      <main className="flex-1 flex flex-col p-4 lg:py-8 max-w-[1120px] mx-auto w-full">
         <header className="mb-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div>
             <p className="font-mono text-[11px] uppercase tracking-wider text-accent mb-1">
@@ -320,11 +326,10 @@ export default function PlaygroundClient() {
           <button
             type="button"
             onClick={() => setExecMode('cloud')}
-            className={`text-left rounded-xl border p-3.5 transition-colors cursor-pointer ${
-              execMode === 'cloud'
+            className={`text-left rounded-xl border p-3.5 transition-colors cursor-pointer ${execMode === 'cloud'
                 ? 'border-accent bg-accent-light/50'
                 : 'border-border-primary bg-bg-secondary hover:bg-bg-hover'
-            }`}
+              }`}
           >
             <div className="flex items-center justify-between gap-2 mb-1">
               <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-text-primary">
@@ -344,11 +349,10 @@ export default function PlaygroundClient() {
           <button
             type="button"
             onClick={() => setExecMode('wasi')}
-            className={`text-left rounded-xl border p-3.5 transition-colors cursor-pointer ${
-              execMode === 'wasi'
+            className={`text-left rounded-xl border p-3.5 transition-colors cursor-pointer ${execMode === 'wasi'
                 ? 'border-accent bg-accent-light/50'
                 : 'border-border-primary bg-bg-secondary hover:bg-bg-hover'
-            }`}
+              }`}
           >
             <div className="flex items-center justify-between gap-2 mb-1">
               <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-text-primary">
@@ -379,46 +383,51 @@ export default function PlaygroundClient() {
           </div>
         )}
 
-        <div className="flex-1 flex flex-col lg:flex-row gap-4 min-h-[430px]">
+        <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_380px] gap-4 items-stretch">
           {/* Left: Lazy Monaco Editor */}
-          <div className="flex-1 flex flex-col min-w-0 bg-bg-secondary border border-border-primary rounded-2xl overflow-hidden">
-            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-bg-tertiary border-b border-border-primary">
-              <div className="flex items-center gap-2">
-                <span className="text-sm font-mono text-text-secondary">src/main.rs</span>
-                <select
-                  aria-label="Rust edition"
+          <div className="flex flex-col min-w-0 h-[420px] max-h-[420px] lg:h-[480px] lg:max-h-[480px] bg-bg-secondary border border-border-primary rounded-2xl overflow-hidden">
+            <div className="flex h-[50px] shrink-0 items-center justify-between gap-2 px-3.5 bg-bg-tertiary border-b border-border-primary">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-xs sm:text-sm font-mono text-text-secondary truncate">
+                  src/main.rs
+                </span>
+                <Select
                   value={edition}
-                  onChange={(e) => setEdition(e.target.value === '2024' ? '2024' : '2021')}
-                  className="rounded border border-border-primary bg-bg-primary px-2 py-0.5 font-mono text-xs text-accent-dark"
+                  onValueChange={(v) => setEdition(v === '2024' ? '2024' : '2021')}
                 >
-                  <option value="2021">Rust 2021</option>
-                  <option value="2024">Rust 2024</option>
-                </select>
-                {diagnostics.length > 0 && (
-                  <span className="rounded bg-error-light px-1.5 py-0.5 font-mono text-[11px] text-error">
-                    {diagnostics.length} diagnostic{diagnostics.length === 1 ? '' : 's'}
-                  </span>
-                )}
+                  <SelectTrigger size="sm" aria-label="Rust edition" className="font-mono text-accent-dark">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="2021" className="font-mono">
+                      Rust 2021
+                    </SelectItem>
+                    <SelectItem value="2024" className="font-mono">
+                      Rust 2024
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
               </div>
 
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1.5 shrink-0">
                 {!monacoActive && (
                   <Button
                     variant="outline"
                     size="sm"
                     onClick={() => setMonacoActive(true)}
+                    className="whitespace-nowrap"
                   >
                     <Icon name="code" size={14} />
-                    Load Monaco
+                    <span className="hidden sm:inline">Monaco</span>
                   </Button>
                 )}
-                <Button variant="ghost" size="sm" onClick={handleFormat} aria-label="Format code">
+                <Button variant="ghost" size="sm" onClick={handleFormat} aria-label="Format code" className="whitespace-nowrap">
                   <Icon name="sparkles" size={14} />
-                  Format
+                  <span className="hidden sm:inline">Format</span>
                 </Button>
-                <Button variant="ghost" size="sm" onClick={handleReset} aria-label="Reset to default">
+                <Button variant="ghost" size="sm" onClick={handleReset} aria-label="Reset to default" className="whitespace-nowrap">
                   <Icon name="reset" size={14} />
-                  Reset
+                  <span className="hidden sm:inline">Reset</span>
                 </Button>
                 <Button
                   variant="primary"
@@ -426,15 +435,15 @@ export default function PlaygroundClient() {
                   onClick={handleRun}
                   disabled={running}
                   loading={running}
-                  className="gap-1.5"
+                  className="min-w-[84px] justify-center gap-1.5 whitespace-nowrap"
                 >
                   <MorphingIcon active={running} from="play" to="pause" size={14} />
-                  <span>{running ? 'Running' : execMode === 'wasi' ? 'Run WASM' : 'Run'}</span>
+                  <span>{running ? 'Running' : execMode === 'wasi' ? 'WASM' : 'Run'}</span>
                 </Button>
               </div>
             </div>
 
-            <div className="flex-1 min-h-[360px] bg-bg-code">
+            <div className="flex-1 min-h-0 overflow-hidden bg-bg-code">
               {monacoActive ? (
                 <MonacoRustEditor
                   value={code}
@@ -455,16 +464,16 @@ export default function PlaygroundClient() {
                     }
                   }}
                   aria-label="Click to load interactive Monaco Rust editor"
-                  className="group relative flex h-full min-h-[360px] w-full flex-col justify-between p-4 font-mono text-[13px] leading-[1.65] text-text-primary cursor-text hover:bg-bg-hover/30 transition-colors"
+                  className="group relative flex h-full w-full flex-col justify-between p-4 font-mono text-[13px] leading-[1.65] text-text-primary cursor-text hover:bg-bg-hover/30 transition-colors overflow-y-auto scrollbar-thin"
                 >
                   <pre className="m-0 overflow-x-auto whitespace-pre text-text-primary">
                     <code>{code}</code>
                   </pre>
-                  <div className="mt-4 flex items-center justify-between border-t border-border-primary pt-3 font-sans text-xs text-text-secondary">
+                  <div className="mt-4 flex items-center justify-between border-t border-border-primary pt-3 font-sans text-xs text-text-secondary shrink-0">
                     <span>
                       Monaco is deferred on initial page mount to preserve SEO &amp; Core Web Vitals.
                     </span>
-                    <span className="inline-flex items-center gap-1 font-medium text-accent group-hover:underline">
+                    <span className="inline-flex items-center gap-1 font-medium text-accent group-hover:underline shrink-0">
                       Click to activate Monaco <Icon name="arrow-right" size={13} />
                     </span>
                   </div>
@@ -474,19 +483,18 @@ export default function PlaygroundClient() {
           </div>
 
           {/* Right: Provenance + Stdout / Diagnostics Panel */}
-          <div className="w-full lg:w-[360px] flex flex-col min-w-0 bg-bg-secondary border border-border-primary rounded-2xl overflow-hidden">
-            <div className="flex items-center justify-between gap-2 px-4 py-2.5 bg-bg-tertiary border-b border-border-primary">
+          <div className="flex flex-col min-w-0 h-[420px] max-h-[420px] lg:h-[480px] lg:max-h-[480px] bg-bg-secondary border border-border-primary rounded-2xl overflow-hidden">
+            <div className="flex h-[50px] shrink-0 items-center justify-between gap-2 px-3.5 bg-bg-tertiary border-b border-border-primary">
               <div className="flex items-center gap-1" role="tablist">
                 <button
                   type="button"
                   role="tab"
                   aria-selected={tab === 'output'}
                   onClick={() => setTab('output')}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors cursor-pointer ${
-                    tab === 'output'
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap ${tab === 'output'
                       ? 'bg-bg-primary text-text-primary shadow-xs'
                       : 'text-text-secondary hover:text-text-primary'
-                  }`}
+                    }`}
                 >
                   <Icon name="terminal" size={14} />
                   Output
@@ -496,24 +504,24 @@ export default function PlaygroundClient() {
                   role="tab"
                   aria-selected={tab === 'error'}
                   onClick={() => setTab('error')}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors cursor-pointer ${
-                    tab === 'error'
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap ${tab === 'error'
                       ? 'bg-bg-primary text-text-primary shadow-xs'
                       : 'text-text-secondary hover:text-text-primary'
-                  }`}
+                    }`}
                 >
                   <Icon name="alertCircle" size={14} />
-                  Diagnostics
+                  <span>
+                    Diagnostics{diagnostics.length > 0 ? ` (${diagnostics.length})` : ''}
+                  </span>
                 </button>
               </div>
               <span
-                className={`text-[11px] font-mono ${
-                  hasSucceeded === true
+                className={`text-[11px] font-mono truncate ${hasSucceeded === true
                     ? 'text-success'
                     : hasSucceeded === false
                       ? 'text-error'
                       : 'text-text-tertiary'
-                }`}
+                  }`}
               >
                 {statusLabel}
               </span>
@@ -538,11 +546,10 @@ export default function PlaygroundClient() {
             {/* Clear per-run Provenance Banner (Requirement 6) */}
             {provenance && (
               <div
-                className={`border-b border-border-primary px-4 py-2.5 text-[11px] ${
-                  provenance.kind === 'cloud-sandbox'
+                className={`border-b border-border-primary px-4 py-2.5 text-[11px] ${provenance.kind === 'cloud-sandbox'
                     ? 'bg-accent-light/40 text-text-primary'
                     : 'bg-success-light/30 text-text-primary'
-                }`}
+                  }`}
               >
                 <div className="flex items-center gap-1.5 font-semibold">
                   <Icon
@@ -556,7 +563,7 @@ export default function PlaygroundClient() {
               </div>
             )}
 
-            <div className="flex-1 p-4 overflow-y-auto font-mono text-[13px] leading-[1.6]">
+            <div className="flex-1 min-h-0 p-4 overflow-y-auto scrollbar-thin font-mono text-[13px] leading-[1.6]">
               {tab === 'output' ? (
                 <pre className="text-text-primary whitespace-pre-wrap m-0">
                   {output || (
@@ -582,9 +589,8 @@ export default function PlaygroundClient() {
                           className="w-full text-left rounded-lg border border-border-primary bg-bg-primary p-2 text-xs hover:border-accent transition-colors cursor-pointer"
                         >
                           <span
-                            className={`font-semibold ${
-                              d.severity === 'warning' ? 'text-warning' : 'text-error'
-                            }`}
+                            className={`font-semibold ${d.severity === 'warning' ? 'text-warning' : 'text-error'
+                              }`}
                           >
                             {d.severity}
                             {d.code ? `[${d.code}]` : ''} line {d.line}:{d.column}
@@ -595,9 +601,8 @@ export default function PlaygroundClient() {
                     </div>
                   )}
                   <pre
-                    className={`whitespace-pre-wrap m-0 ${
-                      hasSucceeded === false ? 'text-error' : 'text-text-secondary'
-                    }`}
+                    className={`whitespace-pre-wrap m-0 ${hasSucceeded === false ? 'text-error' : 'text-text-secondary'
+                      }`}
                   >
                     {error || <span className="text-text-tertiary">(no compiler diagnostics)</span>}
                   </pre>
@@ -705,20 +710,26 @@ export default function PlaygroundClient() {
                 never cross-compiled in the browser.
               </p>
               <div className="flex flex-col gap-2">
-                <select
-                  aria-label="Target triple for local download"
+                <Select
                   value={selectedTarget}
-                  onChange={(e) =>
-                    setSelectedTarget(e.target.value as DownloadTargetOption['triple'])
+                  onValueChange={(value) =>
+                    setSelectedTarget(value as DownloadTargetOption['triple'])
                   }
-                  className="rounded-lg border border-border-primary bg-bg-primary px-2.5 py-1.5 font-mono text-xs text-text-primary"
                 >
-                  {SERVER_DOWNLOAD_TARGETS.map((t) => (
-                    <option key={t.triple} value={t.triple}>
-                      {t.label}
-                    </option>
-                  ))}
-                </select>
+                  <SelectTrigger
+                    aria-label="Target triple for local download"
+                    className="w-full font-mono text-xs"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {SERVER_DOWNLOAD_TARGETS.map((t) => (
+                      <SelectItem key={t.triple} value={t.triple} className="font-mono">
+                        {t.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
                 <Button
                   size="sm"
                   variant="outline"
