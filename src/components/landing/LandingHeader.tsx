@@ -20,7 +20,7 @@ export function LandingHeader() {
 
   return (
     <header className="sticky top-0 z-50 border-b border-border-primary bg-bg-primary/95 backdrop-blur supports-[backdrop-filter]:bg-bg-primary/85">
-      <div className="mx-auto flex h-[70px] max-w-[936px] items-center justify-between gap-4 px-5 sm:px-11">
+      <div className="mx-auto flex h-[70px] max-w-[1120px] items-center justify-between gap-4 px-5 sm:px-11">
         <Link
           className="flex items-center gap-2 whitespace-nowrap text-text-primary no-underline"
           href="/"

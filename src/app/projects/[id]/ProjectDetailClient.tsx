@@ -77,7 +77,7 @@ export function ProjectDetailClient({ project }: { project: ProjectItem }) {
     <div className="min-h-screen bg-bg-primary">
       <TopNav />
 
-      <main className="max-w-[936px] mx-auto px-4 py-8 lg:py-12">
+      <main className="max-w-[1120px] mx-auto px-4 py-8 lg:py-12">
         <nav className="mb-6 flex items-center gap-2 text-sm text-text-secondary" aria-label="Breadcrumb">
           <Link href="/projects" className="no-underline hover:text-text-primary">
             Projects
@@ -181,9 +181,8 @@ export function ProjectDetailClient({ project }: { project: ProjectItem }) {
                   className="size-4 accent-[var(--color-accent-primary)]"
                 />
                 <span
-                  className={`text-sm ${
-                    completed[idx] ? 'line-through text-text-tertiary' : 'text-text-primary'
-                  }`}
+                  className={`text-sm ${completed[idx] ? 'line-through text-text-tertiary' : 'text-text-primary'
+                    }`}
                 >
                   {step}
                 </span>

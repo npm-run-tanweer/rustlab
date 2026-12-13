@@ -33,7 +33,7 @@ export function LearnClient({ categories }: { categories: SidebarCategory[] }) {
         onMenuToggle={() => setSidebarOpen((v) => !v)}
       />
 
-      <div className="mx-auto flex max-w-[936px]">
+      <div className="mx-auto flex max-w-[1120px]">
         <DocSidebar isOpen={sidebarOpen} onClose={() => setSidebarOpen(false)} />
 
         <main className="flex-1 min-w-0">

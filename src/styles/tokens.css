@@ -26,7 +26,7 @@
 }
 
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
 
   --color-bg-primary: #ffffff;
   --color-bg-secondary: #fafafa;
@@ -98,52 +98,9 @@
   --line-height-normal: 1.55;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    --color-bg-primary: #0a0a0a;
-    --color-bg-secondary: #111111;
-    --color-bg-tertiary: #18181b;
-    --color-bg-code: #141416;
-    --color-bg-hover: #1f1f23;
-    --color-bg-active: #27272a;
-
-    --color-text-primary: #ededed;
-    --color-text-secondary: #a3a3a3;
-    --color-text-tertiary: #737373;
-    --color-text-inverse: #0a0a0a;
-
-    --color-border-primary: #262626;
-    --color-border-secondary: #3a3a3a;
-    --color-border-focus: #f97316;
-
-    --color-accent-primary: #f97316;
-    --color-accent-hover: #fb923c;
-    --color-accent-light: #2d140a;
-    --color-accent-dark: #fdba74;
-
-    --color-diagram-ink: #fb923c;
-    --color-diagram-line: #5c2714;
-    --color-diagram-fill: #1f100a;
-
-    --landing-wave: url("/landing/rust-wave-dark.svg");
-    --landing-lab-border: #7c2d1280;
-    --landing-lab-dot: #9a3412;
-    --landing-lab-sky: #1b0d06;
-    --landing-accent-rgb: 249, 115, 22;
-
-    --color-success: #10b981;
-    --color-success-light: #064e3b;
-    --color-warning: #f59e0b;
-    --color-warning-light: #422006;
-    --color-error: #ef4444;
-    --color-error-light: #450a0a;
-    --color-info: #3b82f6;
-    --color-info-light: #1e3a5f;
-  }
-}
-
 [data-theme="dark"],
 .dark {
+  color-scheme: dark;
   --color-bg-primary: #0a0a0a;
   --color-bg-secondary: #111111;
   --color-bg-tertiary: #18181b;

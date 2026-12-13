@@ -26,25 +26,19 @@ function notify() {
   listeners.forEach((listener) => listener());
 }
 
-function getSystemDark(): boolean {
-  if (typeof window === 'undefined') return false;
-  return window.matchMedia('(prefers-color-scheme: dark)').matches;
-}
-
 function readStoredTheme(): Theme {
-  if (typeof window === 'undefined') return 'system';
+  if (typeof window === 'undefined') return 'light';
   try {
     const val = localStorage.getItem(STORAGE_KEY);
-    if (val === 'light' || val === 'dark' || val === 'system') return val;
+    if (val === 'light' || val === 'dark') return val;
   } catch {
     // Restricted storage fallback
   }
-  return 'system';
+  return 'light';
 }
 
 function resolveThemeValue(theme: Theme): 'light' | 'dark' {
-  if (theme === 'system') return getSystemDark() ? 'dark' : 'light';
-  return theme;
+  return theme === 'dark' ? 'dark' : 'light';
 }
 
 function applyThemeToDom(theme: Theme) {
@@ -56,7 +50,7 @@ function applyThemeToDom(theme: Theme) {
 
   const meta = document.querySelector('meta[name="color-scheme"]');
   if (meta) {
-    meta.setAttribute('content', theme === 'system' ? 'light dark' : resolved);
+    meta.setAttribute('content', resolved);
   }
 }
 
@@ -67,16 +61,12 @@ function subscribe(listener: () => void) {
       listeners.delete(listener);
     };
   }
-  const media = window.matchMedia('(prefers-color-scheme: dark)');
-  const onMediaChange = () => notify();
   const onStorage = (e: StorageEvent) => {
     if (e.key === STORAGE_KEY) notify();
   };
-  media.addEventListener('change', onMediaChange);
   window.addEventListener('storage', onStorage);
   return () => {
     listeners.delete(listener);
-    media.removeEventListener('change', onMediaChange);
     window.removeEventListener('storage', onStorage);
   };
 }
@@ -86,7 +76,7 @@ function getThemeSnapshot(): Theme {
 }
 
 function getServerThemeSnapshot(): Theme {
-  return 'system';
+  return 'light';
 }
 
 function getResolvedSnapshot(): 'light' | 'dark' {

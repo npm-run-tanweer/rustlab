@@ -34,7 +34,7 @@ export function DocLayout({
         onMenuToggle={() => setSidebarOpen((v) => !v)}
       />
 
-      <div className="mx-auto flex max-w-[936px]">
+      <div className="mx-auto flex max-w-[1120px]">
         <DocSidebar
           currentSlug={currentSlug}
           isOpen={sidebarOpen}

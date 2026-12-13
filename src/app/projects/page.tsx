@@ -19,31 +19,31 @@ const groups: {
   icon: string;
   badgeClass: string;
 }[] = [
-  {
-    difficulty: 'beginner',
-    title: 'Beginner Projects',
-    description:
-      'CLI fundamentals, pattern matching, ownership basics, and turn-based game loops.',
-    icon: 'bookOpen',
-    badgeClass: 'bg-success-light text-success',
-  },
-  {
-    difficulty: 'intermediate',
-    title: 'Intermediate Projects',
-    description:
-      'Build shells, terminal editors, async TCP services with Tokio, and zero-copy pipelines.',
-    icon: 'folder',
-    badgeClass: 'bg-warning-light text-warning',
-  },
-  {
-    difficulty: 'advanced',
-    title: 'Advanced Projects',
-    description:
-      'LSM-tree storage engines, vector databases, bare-metal RISC-V OS kernels, and Substrate blockchains.',
-    icon: 'rocket',
-    badgeClass: 'bg-accent-light text-accent-dark',
-  },
-];
+    {
+      difficulty: 'beginner',
+      title: 'Beginner Projects',
+      description:
+        'CLI fundamentals, pattern matching, ownership basics, and turn-based game loops.',
+      icon: 'bookOpen',
+      badgeClass: 'bg-success-light text-success',
+    },
+    {
+      difficulty: 'intermediate',
+      title: 'Intermediate Projects',
+      description:
+        'Build shells, terminal editors, async TCP services with Tokio, and zero-copy pipelines.',
+      icon: 'folder',
+      badgeClass: 'bg-warning-light text-warning',
+    },
+    {
+      difficulty: 'advanced',
+      title: 'Advanced Projects',
+      description:
+        'LSM-tree storage engines, vector databases, bare-metal RISC-V OS kernels, and Substrate blockchains.',
+      icon: 'rocket',
+      badgeClass: 'bg-accent-light text-accent-dark',
+    },
+  ];
 
 function ProjectCard({
   project,
@@ -109,7 +109,7 @@ export default function ProjectsPage() {
     <div className="min-h-screen bg-bg-primary">
       <TopNav />
 
-      <main className="max-w-[936px] mx-auto px-4 py-8 lg:py-12">
+      <main className="max-w-[1120px] mx-auto px-4 py-8 lg:py-12">
         <header className="mb-12 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-6 border-b border-border-primary pb-8">
           <div>
             <p className="font-mono text-xs uppercase tracking-widest text-accent mb-2">

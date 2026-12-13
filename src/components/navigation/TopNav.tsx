@@ -69,7 +69,7 @@ export function TopNav({ onMenuToggle, sidebarOpen }: TopNavProps) {
     <>
       <header className="sticky top-0 z-40 w-full border-b border-border-primary bg-bg-primary/95 backdrop-blur supports-[backdrop-filter]:bg-bg-primary/85">
         <nav
-          className="mx-auto flex h-14 max-w-[936px] items-center justify-between gap-4 px-4"
+          className="mx-auto flex h-14 max-w-[1120px] items-center justify-between gap-4 px-4"
           aria-label="Main navigation"
         >
           <div className="flex items-center gap-3 md:gap-7">
@@ -104,11 +104,10 @@ export function TopNav({ onMenuToggle, sidebarOpen }: TopNavProps) {
                   <Link
                     key={item.href}
                     href={item.href}
-                    className={`px-3 py-1.5 text-sm font-medium rounded-lg no-underline transition-colors ${
-                      active
+                    className={`px-3 py-1.5 text-sm font-medium rounded-lg no-underline transition-colors ${active
                         ? 'bg-accent-light text-accent-dark'
                         : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary'
-                    }`}
+                      }`}
                     aria-current={active ? 'page' : undefined}
                   >
                     {item.label}

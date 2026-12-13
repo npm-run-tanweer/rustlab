@@ -63,23 +63,19 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: 'device-width',
   initialScale: 1,
-  themeColor: [
-    { media: '(prefers-color-scheme: light)', color: '#fafbf9' },
-    { media: '(prefers-color-scheme: dark)', color: '#0a0a0a' },
-  ],
+  themeColor: '#fafbf9',
 };
 
 const themeInitScript = `
 (function() {
   try {
-    var stored = localStorage.getItem('theme') || 'system';
-    var sysDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-    var resolved = (stored === 'light' || stored === 'dark') ? stored : (sysDark ? 'dark' : 'light');
+    var stored = localStorage.getItem('theme');
+    var resolved = stored === 'dark' ? 'dark' : 'light';
     var root = document.documentElement;
     root.setAttribute('data-theme', resolved);
     root.classList.toggle('dark', resolved === 'dark');
     var meta = document.querySelector('meta[name="color-scheme"]');
-    if (meta && (stored === 'light' || stored === 'dark')) meta.setAttribute('content', stored);
+    if (meta) meta.setAttribute('content', resolved);
   } catch (e) {}
 })();
 `;
@@ -125,9 +121,9 @@ const structuredData = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" suppressHydrationWarning className="h-full antialiased">
+    <html lang="en" data-theme="light" suppressHydrationWarning className="h-full antialiased">
       <head>
-        <meta name="color-scheme" content="light dark" />
+        <meta name="color-scheme" content="light" />
         <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
         <link
           rel="preload"

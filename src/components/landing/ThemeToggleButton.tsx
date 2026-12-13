@@ -4,18 +4,11 @@ import { useTheme } from '@/hooks/useTheme';
 import { Icon } from '@/components/ui/Icon';
 
 export function ThemeToggleButton({ className = '' }: { className?: string }) {
-  const { theme, resolvedTheme, setTheme } = useTheme();
+  const { resolvedTheme, setTheme } = useTheme();
   const isDark = resolvedTheme === 'dark';
 
   const handleToggle = () => {
-    const target = isDark ? 'light' : 'dark';
-    const systemDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-    const systemMatchesTarget = (target === 'dark') === systemDark;
-    if (theme !== 'system' && systemMatchesTarget) {
-      setTheme('system');
-    } else {
-      setTheme(target);
-    }
+    setTheme(isDark ? 'light' : 'dark');
   };
 
   return (

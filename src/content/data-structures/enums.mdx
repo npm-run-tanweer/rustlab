@@ -20,7 +20,7 @@ fn describe(ev: &Event) {
 }
 
 fn main() {
-    describe(&Event::Resize { width: 936, height: 640 });
+    describe(&Event::Resize { width: 1120, height: 640 });
     describe(&Event::KeyPress('r'));
 }
 ```
@@ -28,7 +28,7 @@ fn main() {
 ### Expected Output
 
 ```text
-Resized to 936x640
+Resized to 1120x640
 Pressed 'r'
 ```
 
