@@ -22,6 +22,32 @@ import {
   TableCell,
 } from '@/components/ui/table';
 import { LearningCurveChart } from '@/components/charts/RustAreaCharts';
+import {
+  KnowledgeCheck,
+  CodeComparison,
+  StepByStepExample,
+  KeyTakeaways,
+} from '@/components/learning/LearningBlocks';
+import {
+  StackHeapDiagram,
+  OwnershipExplorer,
+  BorrowingExplorer,
+} from '@/components/visualizations/MemoryVisuals';
+import {
+  LifetimeTimeline,
+  DataStructureDiagram,
+  SmartPointerDiagram,
+} from '@/components/visualizations/TypeAndLayoutVisuals';
+import {
+  ControlFlowDiagram,
+  TraitAndGenericDiagram,
+  CompilationPipeline,
+  CargoArchitectureDiagram,
+} from '@/components/visualizations/FlowAndCompilerVisuals';
+import {
+  ConcurrencyDiagram,
+  ConcurrencyExplorer,
+} from '@/components/visualizations/ConcurrencyVisuals';
 import type { TocItem } from '@/types/documentation';
 
 function extractText(node: ReactNode): string {
@@ -46,6 +72,22 @@ const components = {
   Callout: CalloutComponent,
   Icon,
   LearningCurveChart,
+  KnowledgeCheck,
+  CodeComparison,
+  StepByStepExample,
+  KeyTakeaways,
+  StackHeapDiagram,
+  OwnershipExplorer,
+  BorrowingExplorer,
+  LifetimeTimeline,
+  DataStructureDiagram,
+  SmartPointerDiagram,
+  ControlFlowDiagram,
+  TraitAndGenericDiagram,
+  CompilationPipeline,
+  CargoArchitectureDiagram,
+  ConcurrencyDiagram,
+  ConcurrencyExplorer,
   h1: (props: React.HTMLAttributes<HTMLHeadingElement>) => (
     <h1 {...props} className="text-3xl font-semibold tracking-tight mb-6 mt-10 text-text-primary" />
   ),
@@ -229,6 +271,7 @@ export default async function DocPage({ params }: DocPageProps) {
     components,
     options: {
       parseFrontmatter: true,
+      blockJS: false,
       mdxOptions: {
         remarkPlugins: [remarkGfm],
       },
