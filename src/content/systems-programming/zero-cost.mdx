@@ -1,0 +1,19 @@
+# Zero-Cost Abstractions
+
+High-level iterators, newtype wrappers, and generics compile down to identical assembly as hand-written C loops.
+
+```rust
+fn dot(a: &[i32], b: &[i32]) -> i32 {
+    a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
+fn main() {
+    println!("dot = {}", dot(&[1, 2, 3], &[4, 5, 6]));
+}
+```
+
+### Expected Output
+
+```text
+dot = 32
+```

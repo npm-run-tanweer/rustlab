@@ -1,0 +1,19 @@
+# Enum Layout
+
+`rustc` applies **niche optimization**: invalid bit patterns (like null pointers or non-ASCII bool bytes) store the enum tag for free!
+
+```rust
+use std::mem::size_of;
+
+fn main() {
+    println!("size_of::<&i32>() = {}", size_of::<&i32>());
+    println!("size_of::<Option<&i32>>() = {}", size_of::<Option<&i32>>());
+}
+```
+
+### Expected Output
+
+```text
+size_of::<&i32>() = 8
+size_of::<Option<&i32>>() = 8
+```

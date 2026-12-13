@@ -1,0 +1,19 @@
+# Key-Value Store
+
+Explore write-ahead logs, SSTables, and compaction in our [mini-lsm Storage Engine](/projects/mini-lsm) project guide!
+
+```rust
+use std::collections::BTreeMap;
+
+fn main() {
+    let mut store = BTreeMap::new();
+    store.insert("mascot", "Ferris");
+    println!("GET mascot -> {:?}", store.get("mascot"));
+}
+```
+
+### Expected Output
+
+```text
+GET mascot -> Some("Ferris")
+```

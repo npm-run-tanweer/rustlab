@@ -1,0 +1,22 @@
+# Struct Layout
+
+Use `#[repr(C)]` when passing structs across C FFI boundaries so field order matches C ABI rules deterministically.
+
+```rust
+#[repr(C)]
+struct PacketHeader {
+    kind: u8,
+    flags: u8,
+    length: u16,
+}
+
+fn main() {
+    println!("PacketHeader size = {} bytes", std::mem::size_of::<PacketHeader>());
+}
+```
+
+### Expected Output
+
+```text
+PacketHeader size = 4 bytes
+```

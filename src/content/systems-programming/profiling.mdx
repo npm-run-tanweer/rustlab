@@ -1,0 +1,12 @@
+# Performance Profiling
+
+Measure before optimizing using `cargo bench`, `criterion`, `flamegraph`, or `perf`.
+
+```bash
+cargo install flamegraph
+cargo flamegraph --release
+```
+
+## Key Takeaways
+
+- Never profile debug builds; debug mode omits inlining and bounds-check elimination.

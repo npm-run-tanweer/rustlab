@@ -1,0 +1,15 @@
+# Multithreaded Web Server
+
+Scale request handling across a fixed-size worker thread pool backed by `Arc<Mutex<mpsc::Receiver<Job>>>`.
+
+```rust
+fn main() {
+    println!("Dispatch jobs across N worker threads; explore Tokio Mini-Redis in Projects!");
+}
+```
+
+### Expected Output
+
+```text
+Dispatch jobs across N worker threads; explore Tokio Mini-Redis in Projects!
+```

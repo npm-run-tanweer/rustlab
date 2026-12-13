@@ -1,0 +1,13 @@
+# Build Profiles
+
+Cargo configures compilation settings via `[profile.dev]` (fast builds, debug info) and `[profile.release]` (full LLVM optimizations).
+
+```toml
+[profile.release]
+lto = "thin"
+codegen-units = 1
+```
+
+## Key Takeaways
+
+- Always benchmark with `cargo run --release`, never debug builds.

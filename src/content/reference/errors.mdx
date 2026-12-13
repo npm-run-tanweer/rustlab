@@ -1,0 +1,13 @@
+# Compiler Error Index
+
+Common `rustc` error codes and how to resolve them:
+
+| Code | Meaning | Fix |
+|------|---------|-----|
+| **E0382** | Use of moved value | Borrow (`&T`) or `.clone()` |
+| **E0384** | Reassigning immutable variable | Add `mut` or shadow with `let` |
+| **E0499** | Two mutable borrows at once | Separate borrow scopes |
+| **E0502** | Mutable + immutable borrow overlap | Finish reading before `&mut` |
+| **E0106** | Missing lifetime specifier | Annotate `'a` or return owned type |
+
+Run `rustc --explain E0382` locally for detailed diagnostics.

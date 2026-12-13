@@ -1,0 +1,19 @@
+# Stack and Heap Memory
+
+Systems code inspects byte sizes and pointer layouts explicitly with `std::mem`.
+
+```rust
+use std::mem::{size_of, align_of};
+
+fn main() {
+    println!("String: size={} align={}", size_of::<String>(), align_of::<String>());
+    println!("&str:   size={} align={}", size_of::<&str>(), align_of::<&str>());
+}
+```
+
+### Expected Output
+
+```text
+String: size=24 align=8
+&str:   size=16 align=8
+```

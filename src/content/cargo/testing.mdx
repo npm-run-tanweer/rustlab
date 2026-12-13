@@ -1,0 +1,26 @@
+# Testing
+
+Rust has first-class testing support built right into Cargo: unit tests, integration tests (`tests/`), and doc tests.
+
+```rust
+pub fn add(a: i32, b: i32) -> i32 { a + b }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn adds_numbers() {
+        assert_eq!(add(2, 3), 5);
+    }
+}
+
+fn main() {
+    println!("Run cargo test to execute unit & doc tests.");
+}
+```
+
+### Expected Output
+
+```text
+Run `cargo test` to execute unit & doc tests.
+```

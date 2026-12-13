@@ -1,0 +1,21 @@
+# Memory Allocation
+
+Rust routes heap allocations through a configurable `GlobalAlloc` (system malloc by default, swappable with `jemalloc` or `mimalloc`).
+
+```rust
+fn main() {
+    let mut v = Vec::with_capacity(64);
+    v.extend(0..10);
+    println!("len={}, cap={}", v.len(), v.capacity());
+}
+```
+
+### Expected Output
+
+```text
+len=10, cap=64
+```
+
+## Key Takeaways
+
+- Pre-allocating with `Vec::with_capacity` eliminates intermediate reallocations.

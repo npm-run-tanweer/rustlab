@@ -1,0 +1,20 @@
+# Cache Locality
+
+Contiguous arrays (`Vec<T>`) stay hot in L1/L2 CPU caches compared to pointer-chasing linked lists.
+
+```rust
+fn sum_contiguous(data: &[u64]) -> u64 {
+    data.iter().sum()
+}
+
+fn main() {
+    let buf: Vec<u64> = (1..=100).collect();
+    println!("sum = {}", sum_contiguous(&buf));
+}
+```
+
+### Expected Output
+
+```text
+sum = 5050
+```

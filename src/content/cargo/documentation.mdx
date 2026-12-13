@@ -1,0 +1,24 @@
+# Documentation
+
+Doc comments (`///`) compile to static HTML via `cargo doc --open`, and code fences inside doc comments are compiled and executed during `cargo test`!
+
+```rust
+/// Doubles the input integer.
+///
+/// ```
+/// assert_eq!(double(4), 8);
+/// ```
+pub fn double(x: i32) -> i32 {
+    x * 2
+}
+
+fn main() {
+    println!("double(4) = {}", double(4));
+}
+```
+
+### Expected Output
+
+```text
+double(4) = 8
+```

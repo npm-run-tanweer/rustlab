@@ -1,0 +1,21 @@
+# Memory Alignment
+
+CPUs read aligned words efficiently. Types align to powers of two (`align_of::<T>()`), and structs insert padding between mismatched fields.
+
+```rust
+struct Padded { a: u8, b: u64, c: u8 }
+
+fn main() {
+    println!("size = {}, align = {}", std::mem::size_of::<Padded>(), std::mem::align_of::<Padded>());
+}
+```
+
+### Expected Output
+
+```text
+size = 16, align = 8
+```
+
+## Key Takeaways
+
+- By default, `rustc` reorders fields (`repr(Rust)`) to minimize wasted padding.

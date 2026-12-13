@@ -1,0 +1,19 @@
+# Language Reference
+
+Quick reference for Rust keywords, operators, visibility (`pub`, `pub(crate)`), and attributes (`#[derive(...)]`, `#[cfg(...)]`).
+
+```rust
+#[derive(Debug, PartialEq)]
+struct Tag(&'static str);
+
+fn main() {
+    assert_eq!(Tag("rust"), Tag("rust"));
+    println!("Verified {:?}", Tag("rust"));
+}
+```
+
+### Expected Output
+
+```text
+Verified Tag("rust")
+```

@@ -1,0 +1,13 @@
+# Workspaces
+
+A Cargo workspace groups multiple related crates into a single repository sharing one `Cargo.lock` and `target/` build cache.
+
+```toml
+[workspace]
+resolver = "2"
+members = ["crates/core", "crates/cli"]
+```
+
+## Key Takeaways
+
+- Workspaces keep compile times fast and internal crate versions synchronized.

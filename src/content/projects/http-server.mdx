@@ -1,0 +1,22 @@
+# HTTP Server
+
+Parse incoming TCP streams and respond with valid HTTP/1.1 headers using `std::net::TcpListener`.
+
+```rust
+fn format_response(body: &str) -> String {
+    format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len())
+}
+
+fn main() {
+    println!("{}", format_response("Hello from Rust!"));
+}
+```
+
+### Expected Output
+
+```text
+HTTP/1.1 200 OK
+Content-Length: 16
+
+Hello from Rust!
+```

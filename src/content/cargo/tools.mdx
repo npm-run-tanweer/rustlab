@@ -1,0 +1,13 @@
+# rustfmt and Clippy
+
+- **`cargo fmt`**: Automatically formats Rust code to community standards.
+- **`cargo clippy`**: Runs 700+ lints catching subtle bugs, redundant clones, and non-idiomatic patterns.
+
+```bash
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+```
+
+## Key Takeaways
+
+- Enforce both `cargo fmt --check` and `cargo clippy` in CI.

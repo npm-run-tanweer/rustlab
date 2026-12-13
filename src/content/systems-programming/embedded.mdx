@@ -1,0 +1,16 @@
+# Embedded Rust
+
+`#![no_std]` compiles Rust without an OS or heap allocator for microcontrollers and kernels, using only `core`.
+
+```rust
+// #![no_std] crates use core::* instead of std::*
+fn main() {
+    println!("Explore embedded targets via rustup target add thumbv7em-none-eabihf.");
+}
+```
+
+### Expected Output
+
+```text
+Explore embedded targets via rustup target add thumbv7em-none-eabihf.
+```

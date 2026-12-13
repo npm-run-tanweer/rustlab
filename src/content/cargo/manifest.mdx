@@ -1,0 +1,18 @@
+# Cargo.toml and Cargo.lock
+
+- **`Cargo.toml`**: Human-authored manifest specifying name, edition, dependencies, and profiles.
+- **`Cargo.lock`**: Exact resolved dependency versions for reproducible builds.
+
+```toml
+[package]
+name = "rustlab-demo"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+```
+
+## Key Takeaways
+
+- Commit `Cargo.lock` for binaries/applications; libraries typically omit it so downstream users resolve compatible versions.

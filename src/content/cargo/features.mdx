@@ -1,0 +1,13 @@
+# Features
+
+Cargo features allow conditional compilation (`#[cfg(feature = "...")]`) so users pay only for capabilities they enable.
+
+```toml
+[features]
+default = []
+json = ["dep:serde_json"]
+```
+
+## Key Takeaways
+
+- Features must always be **additive**—enabling a feature should never break other crates.

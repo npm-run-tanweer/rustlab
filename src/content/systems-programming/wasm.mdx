@@ -1,0 +1,12 @@
+# WebAssembly
+
+Rust compiles natively to `wasm32-unknown-unknown` for near-native speed in browsers, edge workers, and plugins.
+
+```bash
+rustup target add wasm32-unknown-unknown
+cargo build --target wasm32-unknown-unknown --release
+```
+
+## Key Takeaways
+
+- Use `wasm-bindgen` / `wasm-pack` to exchange strings and structs with JavaScript.

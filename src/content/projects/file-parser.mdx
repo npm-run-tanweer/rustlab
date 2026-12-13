@@ -1,0 +1,19 @@
+# File Parser
+
+Build streaming and zero-copy parsers using `&str` slices, `BufRead`, and strong domain enums.
+
+```rust
+fn parse_kv(line: &str) -> Option<(&str, &str)> {
+    line.split_once('=')
+}
+
+fn main() {
+    println!("{:?}", parse_kv("edition=2024"));
+}
+```
+
+### Expected Output
+
+```text
+Some(("edition", "2024"))
+```

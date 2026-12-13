@@ -1,0 +1,13 @@
+# Publishing Crates
+
+Publish reusable libraries to [crates.io](https://crates.io) with `cargo publish` after verifying metadata, README, license, and `cargo package --list`.
+
+```bash
+cargo login
+cargo publish --dry-run
+cargo publish
+```
+
+## Key Takeaways
+
+- Published crate versions are immutable; test thoroughly with `--dry-run` first.

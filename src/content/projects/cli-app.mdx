@@ -1,0 +1,16 @@
+# CLI Application
+
+Learn how to structure argument parsing, buffered file reading, and clean error exit codes in a Rust CLI. See the full [CLI Book Project](/projects/cli-book) in our Projects hub!
+
+```rust
+fn main() {
+    let args: Vec<String> = vec!["grrs".into(), "ferris".into()];
+    println!("Searching for '{}'", args[1]);
+}
+```
+
+### Expected Output
+
+```text
+Searching for 'ferris'
+```
