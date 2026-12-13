@@ -10,11 +10,11 @@ interface PixelCrabWalkingProps {
 
 /**
  * Pixelated SVG crab mascot matching the hero Bayer-dithered Ferris
- * (`rustacean-flat-happy.svg`), with articulated pixel-stippled legs
- * stepping back and forth in discrete frames.
+ * (`rustacean-flat-happy.svg`), with sideways-spreading articulated crab legs
+ * that wave back and forth like a crab scuttling across the footer.
  */
 export function PixelCrabWalking({
-  size = 56,
+  size = 58,
   walking = true,
   className = '',
 }: PixelCrabWalkingProps) {
@@ -35,91 +35,135 @@ export function PixelCrabWalking({
       className={`inline-block shrink-0 select-none overflow-visible ${className}`}
     >
       <defs>
-        {/* 2x2 pixel checkerboard stipple matching the hero Bayer-dithered silhouette */}
-        <pattern id={shellPatId} width="36" height="36" patternUnits="userSpaceOnUse">
-          <rect x="0" y="0" width="18" height="18" className="fill-[#e04819] dark:fill-[#f97316]" />
-          <rect x="18" y="18" width="18" height="18" className="fill-[#e04819] dark:fill-[#f97316]" />
+        {/* 2x2 pixel checkerboard stipple matching hero Bayer-dithered Ferris */}
+        <pattern id={shellPatId} width="34" height="34" patternUnits="userSpaceOnUse">
+          <rect x="0" y="0" width="17" height="17" className="fill-[#e04819] dark:fill-[#f97316]" />
+          <rect x="17" y="17" width="17" height="17" className="fill-[#e04819] dark:fill-[#f97316]" />
         </pattern>
-        <pattern id={darkPatId} width="36" height="36" patternUnits="userSpaceOnUse">
-          <rect x="0" y="0" width="18" height="18" className="fill-[#9a2c0c] dark:fill-[#c2410c]" />
-          <rect x="18" y="18" width="18" height="18" className="fill-[#9a2c0c] dark:fill-[#c2410c]" />
+        <pattern id={darkPatId} width="34" height="34" patternUnits="userSpaceOnUse">
+          <rect x="0" y="0" width="17" height="17" className="fill-[#9a2c0c] dark:fill-[#c2410c]" />
+          <rect x="17" y="17" width="17" height="17" className="fill-[#9a2c0c] dark:fill-[#c2410c]" />
         </pattern>
-        {/* Keep upper spiky carapace, smile & eyes intact while articulated legs below step independently */}
+        {/* Keep upper spiky shell dome, eyes & smile cleanly intact above animated sideways legs */}
         <clipPath id={clipBodyId}>
           <rect x="120" y="0" width="960" height="535" />
         </clipPath>
       </defs>
 
-      {/* Left pincer claw */}
+      {/* Sideways-spreading articulated crab legs (3 left, 3 right), alternating stride back and forth */}
+      {/* Left Top Leg — Group A */}
       <g
-        className={walking ? 'animate-[crab-claw-left_640ms_steps(1,end)_infinite]' : ''}
-        style={{ transformBox: 'fill-box', transformOrigin: '260px 460px' }}
+        className={walking ? 'animate-[crab-leg-a_640ms_ease-in-out_infinite]' : ''}
+        style={{ transformBox: 'view-box', transformOrigin: '240px 510px' }}
       >
-        <g transform="matrix(1,0,0,1,269.796,270.778)">
-          <path
-            d="M0,190.741C-0.667,190.741 -1.321,190.79 -1.973,190.842C-28.207,184.871 -101.946,165.657 -121.437,134.479C-121.437,134.479 -22.21,21.607 -177.297,-50.54L-159.24,74.338C-159.24,74.338 -207.049,42.389 -217.366,-27.008C-217.366,-27.008 -333.789,57.486 -165.982,138.466C-165.982,138.466 -150.762,195.653 -4.633,241.281L-4.526,240.846C-3.055,241.118 -1.549,241.281 0,241.281C13.808,241.281 25.003,229.969 25.003,216.01C25.003,202.054 13.808,190.741 0,190.741"
-            fill={`url(#${shellPatId})`}
-          />
-        </g>
-      </g>
-
-      {/* Right pincer claw */}
-      <g
-        className={walking ? 'animate-[crab-claw-right_640ms_steps(1,end)_infinite]' : ''}
-        style={{ transformBox: 'fill-box', transformOrigin: '940px 460px' }}
-      >
-        <g transform="matrix(1,0,0,1,917.896,244.679)">
-          <path
-            d="M0,232.466C0,232.466 53.179,230 123.032,159.004L132.93,137.025C132.93,137.025 24.513,29.177 193.048,-45.266C193.048,-45.266 178.293,-21.154 182.622,72.006C182.622,72.006 233.437,54.357 248.336,-27.934C248.336,-27.934 322.456,69.79 167.834,161.443C167.834,161.443 95.294,277.732 -6.971,266.593L0,232.466Z"
-            fill={`url(#${shellPatId})`}
-          />
-        </g>
-      </g>
-
-      {/* Articulated Tripod Leg Pair A (Left Outer & Right Inner) matching flat-happy tapered crab legs */}
-      <g
-        className={walking ? 'animate-[crab-leg-a_320ms_steps(1,end)_infinite]' : ''}
-        style={{ transformBox: 'fill-box', transformOrigin: '600px 500px' }}
-      >
-        {/* Left outer leg */}
         <path
-          d="M214,492 L152,556 L218,628 L296,706 L308,698 L254,598 L234,518 Z"
+          d="M255,495 Q160,515 112,598 Q106,612 124,620 Q180,552 268,530 Z"
           fill={`url(#${darkPatId})`}
         />
         <path
-          d="M206,496 L142,560 L212,626 L300,702 L248,596 L230,520 Z"
-          fill={`url(#${shellPatId})`}
-        />
-        {/* Right inner leg */}
-        <path
-          d="M842,506 L804,580 L768,660 L820,618 L874,548 Z"
+          d="M258,498 Q168,522 118,600 Q114,610 128,614 Q182,548 270,528 Z"
           fill={`url(#${shellPatId})`}
         />
       </g>
 
-      {/* Articulated Tripod Leg Pair B (Left Inner & Right Outer, opposite stride phase) */}
+      {/* Left Middle Leg — Group B */}
       <g
-        className={walking ? 'animate-[crab-leg-b_320ms_steps(1,end)_infinite]' : ''}
-        style={{ transformBox: 'fill-box', transformOrigin: '600px 500px' }}
+        className={walking ? 'animate-[crab-leg-b_640ms_ease-in-out_infinite]' : ''}
+        style={{ transformBox: 'view-box', transformOrigin: '295px 530px' }}
       >
-        {/* Left inner leg */}
         <path
-          d="M352,506 L390,582 L424,660 L374,618 L320,548 Z"
-          fill={`url(#${shellPatId})`}
-        />
-        {/* Right outer leg */}
-        <path
-          d="M984,492 L1048,556 L982,628 L904,706 L892,698 L946,598 L966,518 Z"
+          d="M300,520 Q218,568 186,668 Q182,684 202,688 Q242,606 318,554 Z"
           fill={`url(#${darkPatId})`}
         />
         <path
-          d="M992,496 L1056,560 L988,626 L900,702 L952,596 L970,520 Z"
+          d="M304,522 Q226,572 194,668 Q192,680 206,682 Q244,602 320,552 Z"
           fill={`url(#${shellPatId})`}
         />
       </g>
 
-      {/* Main spiky dome shell + big expressive hero eyes & smile */}
-      <g className={walking ? 'animate-[crab-body-step_320ms_steps(1,end)_infinite]' : ''}>
+      {/* Left Inner Leg — Group A */}
+      <g
+        className={walking ? 'animate-[crab-leg-a_640ms_ease-in-out_infinite]' : ''}
+        style={{ transformBox: 'view-box', transformOrigin: '365px 548px' }}
+      >
+        <path
+          d="M368,538 Q305,606 286,704 Q284,720 304,722 Q330,636 388,566 Z"
+          fill={`url(#${shellPatId})`}
+        />
+      </g>
+
+      {/* Right Top Leg — Group B */}
+      <g
+        className={walking ? 'animate-[crab-leg-b_640ms_ease-in-out_infinite]' : ''}
+        style={{ transformBox: 'view-box', transformOrigin: '960px 510px' }}
+      >
+        <path
+          d="M945,495 Q1040,515 1088,598 Q1094,612 1076,620 Q1020,552 932,530 Z"
+          fill={`url(#${darkPatId})`}
+        />
+        <path
+          d="M942,498 Q1032,522 1082,600 Q1086,610 1072,614 Q1018,548 930,528 Z"
+          fill={`url(#${shellPatId})`}
+        />
+      </g>
+
+      {/* Right Middle Leg — Group A */}
+      <g
+        className={walking ? 'animate-[crab-leg-a_640ms_ease-in-out_infinite]' : ''}
+        style={{ transformBox: 'view-box', transformOrigin: '905px 530px' }}
+      >
+        <path
+          d="M900,520 Q982,568 1014,668 Q1018,684 998,688 Q958,606 882,554 Z"
+          fill={`url(#${darkPatId})`}
+        />
+        <path
+          d="M896,522 Q974,572 1006,668 Q1008,680 994,682 Q956,602 880,552 Z"
+          fill={`url(#${shellPatId})`}
+        />
+      </g>
+
+      {/* Right Inner Leg — Group B */}
+      <g
+        className={walking ? 'animate-[crab-leg-b_640ms_ease-in-out_infinite]' : ''}
+        style={{ transformBox: 'view-box', transformOrigin: '835px 548px' }}
+      >
+        <path
+          d="M832,538 Q895,606 914,704 Q916,720 896,722 Q870,636 812,566 Z"
+          fill={`url(#${shellPatId})`}
+        />
+      </g>
+
+      {/* Upper body: spiky dome shell, raised snapping claws, eyes & smile — gently waddles as legs step */}
+      <g
+        className={walking ? 'animate-[crab-body-step_640ms_ease-in-out_infinite]' : ''}
+        style={{ transformBox: 'view-box', transformOrigin: '600px 440px' }}
+      >
+        {/* Left pincer claw */}
+        <g
+          className={walking ? 'animate-[crab-claw-left_640ms_ease-in-out_infinite]' : ''}
+          style={{ transformBox: 'view-box', transformOrigin: '260px 460px' }}
+        >
+          <g transform="matrix(1,0,0,1,269.796,270.778)">
+            <path
+              d="M0,190.741C-0.667,190.741 -1.321,190.79 -1.973,190.842C-28.207,184.871 -101.946,165.657 -121.437,134.479C-121.437,134.479 -22.21,21.607 -177.297,-50.54L-159.24,74.338C-159.24,74.338 -207.049,42.389 -217.366,-27.008C-217.366,-27.008 -333.789,57.486 -165.982,138.466C-165.982,138.466 -150.762,195.653 -4.633,241.281L-4.526,240.846C-3.055,241.118 -1.549,241.281 0,241.281C13.808,241.281 25.003,229.969 25.003,216.01C25.003,202.054 13.808,190.741 0,190.741"
+              fill={`url(#${shellPatId})`}
+            />
+          </g>
+        </g>
+
+        {/* Right pincer claw */}
+        <g
+          className={walking ? 'animate-[crab-claw-right_640ms_ease-in-out_infinite]' : ''}
+          style={{ transformBox: 'view-box', transformOrigin: '940px 460px' }}
+        >
+          <g transform="matrix(1,0,0,1,917.896,244.679)">
+            <path
+              d="M0,232.466C0,232.466 53.179,230 123.032,159.004L132.93,137.025C132.93,137.025 24.513,29.177 193.048,-45.266C193.048,-45.266 178.293,-21.154 182.622,72.006C182.622,72.006 233.437,54.357 248.336,-27.934C248.336,-27.934 322.456,69.79 167.834,161.443C167.834,161.443 95.294,277.732 -6.971,266.593L0,232.466Z"
+              fill={`url(#${shellPatId})`}
+            />
+          </g>
+        </g>
+
         <g clipPath={`url(#${clipBodyId})`}>
           <g transform="matrix(1,0,0,1,1009.4,506.362)">
             <path
@@ -135,9 +179,9 @@ export function PixelCrabWalking({
           </g>
         </g>
 
-        {/* Closed smooth bottom carapace edge so legs tuck cleanly behind */}
+        {/* Smooth underside shell closing rim */}
         <path
-          d="M270,480 Q600,610 930,480 L880,532 Q600,592 320,532 Z"
+          d="M270,480 Q600,610 930,480 L880,536 Q600,596 320,536 Z"
           fill={`url(#${shellPatId})`}
         />
 
@@ -168,7 +212,7 @@ export function PixelCrabWalking({
           />
         </g>
 
-        {/* Little smile */}
+        {/* Cute smile */}
         <g transform="matrix(1,0,0,1,593.317,576.574)">
           <path
             d="M0,-40.271L80.796,-46.755C80.796,-46.755 78.058,-33.749 67.517,-23.986C67.517,-23.986 39.727,6.484 7.844,-26.519C7.844,-26.519 2.627,-32.148 0,-40.271"

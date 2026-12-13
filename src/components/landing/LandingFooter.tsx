@@ -39,37 +39,44 @@ export function LandingFooter() {
     const mascot = mascotRef.current;
     if (!mascot) return;
 
-    // Emerge from left burrow hole -> step side-to-side across rustlab.rs -> enter right burrow hole -> reverse
+    // Sideways crab walk: never turns front/back — stays facing forward and TILTS sideways into/out of each burrow hole.
     const keyframes: Keyframe[] = [
-      { left: '1.5%', transform: 'translate(-50%, 26px) scale(0.6) scaleX(1)', opacity: 0, offset: 0 },
-      { left: '3%', transform: 'translate(-50%, 6px) scale(0.9) scaleX(1)', opacity: 1, offset: 0.06 },
-      { left: '6%', transform: 'translate(-50%, 0px) scale(1) scaleX(1)', opacity: 1, offset: 0.1 },
-      { left: '25%', transform: 'translate(-50%, -1px) scale(1) scaleX(1)', opacity: 1, offset: 0.2 },
-      { left: '50%', transform: 'translate(-50%, 0px) scale(1) scaleX(1)', opacity: 1, offset: 0.31 },
-      { left: '75%', transform: 'translate(-50%, -1px) scale(1) scaleX(1)', opacity: 1, offset: 0.41 },
-      { left: '94%', transform: 'translate(-50%, 0px) scale(1) scaleX(1)', opacity: 1, offset: 0.45 },
-      { left: '97%', transform: 'translate(-50%, 10px) scale(0.85) scaleX(1)', opacity: 0.9, offset: 0.48 },
-      { left: '98.5%', transform: 'translate(-50%, 26px) scale(0.6) scaleX(1)', opacity: 0, offset: 0.5 },
-      { left: '98.5%', transform: 'translate(-50%, 26px) scale(0.6) scaleX(-1)', opacity: 0, offset: 0.54 },
-      { left: '97%', transform: 'translate(-50%, 6px) scale(0.9) scaleX(-1)', opacity: 1, offset: 0.58 },
-      { left: '94%', transform: 'translate(-50%, 0px) scale(1) scaleX(-1)', opacity: 1, offset: 0.62 },
-      { left: '75%', transform: 'translate(-50%, -1px) scale(1) scaleX(-1)', opacity: 1, offset: 0.72 },
-      { left: '50%', transform: 'translate(-50%, 0px) scale(1) scaleX(-1)', opacity: 1, offset: 0.82 },
-      { left: '25%', transform: 'translate(-50%, -1px) scale(1) scaleX(-1)', opacity: 1, offset: 0.92 },
-      { left: '6%', transform: 'translate(-50%, 0px) scale(1) scaleX(-1)', opacity: 1, offset: 0.95 },
-      { left: '3%', transform: 'translate(-50%, 10px) scale(0.85) scaleX(-1)', opacity: 0.9, offset: 0.98 },
-      { left: '1.5%', transform: 'translate(-50%, 26px) scale(0.6) scaleX(-1)', opacity: 0, offset: 1 },
+      // Emerge sideways from left burrow hole (tilted left-side down)
+      { left: '2%', transform: 'translate(-50%, 28px) rotate(-32deg) scale(0.76)', opacity: 0, offset: 0 },
+      { left: '3.5%', transform: 'translate(-50%, 10px) rotate(-20deg) scale(0.9)', opacity: 1, offset: 0.05 },
+      { left: '6.5%', transform: 'translate(-50%, 0px) rotate(-6deg) scale(1)', opacity: 1, offset: 0.1 },
+      // Scuttle smoothly sideways left -> right across rustlab.rs
+      { left: '28%', transform: 'translate(-50%, -1px) rotate(0deg) scale(1)', opacity: 1, offset: 0.21 },
+      { left: '50%', transform: 'translate(-50%, 0px) rotate(0deg) scale(1)', opacity: 1, offset: 0.31 },
+      { left: '72%', transform: 'translate(-50%, -1px) rotate(0deg) scale(1)', opacity: 1, offset: 0.4 },
+      // Tilt right-side down and slip sideways into right burrow hole
+      { left: '93.5%', transform: 'translate(-50%, 0px) rotate(8deg) scale(1)', opacity: 1, offset: 0.44 },
+      { left: '96.5%', transform: 'translate(-50%, 10px) rotate(22deg) scale(0.88)', opacity: 0.95, offset: 0.47 },
+      { left: '98%', transform: 'translate(-50%, 28px) rotate(32deg) scale(0.76)', opacity: 0, offset: 0.5 },
+      // Brief pause inside right burrow hole (no flip)
+      { left: '98%', transform: 'translate(-50%, 28px) rotate(32deg) scale(0.76)', opacity: 0, offset: 0.54 },
+      // Emerge sideways back out of right hole (tilted right-side down -> upright)
+      { left: '96.5%', transform: 'translate(-50%, 10px) rotate(20deg) scale(0.9)', opacity: 1, offset: 0.57 },
+      { left: '93.5%', transform: 'translate(-50%, 0px) rotate(6deg) scale(1)', opacity: 1, offset: 0.61 },
+      // Scuttle smoothly sideways right -> left across rustlab.rs
+      { left: '72%', transform: 'translate(-50%, -1px) rotate(0deg) scale(1)', opacity: 1, offset: 0.71 },
+      { left: '50%', transform: 'translate(-50%, 0px) rotate(0deg) scale(1)', opacity: 1, offset: 0.81 },
+      { left: '28%', transform: 'translate(-50%, -1px) rotate(0deg) scale(1)', opacity: 1, offset: 0.9 },
+      // Tilt left-side down and slip sideways back into left burrow hole
+      { left: '6.5%', transform: 'translate(-50%, 0px) rotate(-8deg) scale(1)', opacity: 1, offset: 0.94 },
+      { left: '3.5%', transform: 'translate(-50%, 10px) rotate(-22deg) scale(0.88)', opacity: 0.95, offset: 0.97 },
+      { left: '2%', transform: 'translate(-50%, 28px) rotate(-32deg) scale(0.76)', opacity: 0, offset: 1 },
     ];
 
     const anim = mascot.animate(keyframes, {
-      duration: 9600,
+      duration: 14500,
       iterations: Infinity,
-      easing: 'steps(64, end)',
+      easing: 'linear',
     });
 
     animRef.current = anim;
     if (reduced) {
-      anim.currentTime = 9500 * 0.31;
+      anim.currentTime = 14500 * 0.31;
       anim.pause();
     } else if (!runningRef.current) {
       anim.pause();
@@ -211,9 +218,9 @@ export function LandingFooter() {
           {/* Pixelated walking Ferris */}
           <div
             ref={mascotRef}
-            className="absolute bottom-2 z-20 w-[56px] h-[38px] pointer-events-none"
+            className="absolute bottom-2 z-20 w-[58px] h-[39px] pointer-events-none"
           >
-            <PixelCrabWalking size={56} walking={running} />
+            <PixelCrabWalking size={58} walking={running} />
           </div>
         </div>
       </div>
