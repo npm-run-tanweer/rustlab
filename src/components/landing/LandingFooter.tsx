@@ -1,0 +1,221 @@
+'use client';
+
+import { useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
+import { PixelCrabWalking } from '@/components/ui/PixelCrabWalking';
+import { Icon, MorphingIcon } from '@/components/ui/Icon';
+
+export function LandingFooter() {
+  const footerRef = useRef<HTMLElement>(null);
+  const mascotRef = useRef<HTMLDivElement>(null);
+  const animRef = useRef<Animation | null>(null);
+
+  const [paused, setPaused] = useState(false);
+  const [visible, setVisible] = useState(false);
+  const [reduced, setReduced] = useState(false);
+
+  const running = visible && !paused && !reduced;
+  const runningRef = useRef(running);
+  useEffect(() => {
+    runningRef.current = running;
+  }, [running]);
+
+  useEffect(() => {
+    const media = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const sync = () => setReduced(media.matches);
+    sync();
+    media.addEventListener('change', sync);
+
+    const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting));
+    if (footerRef.current) observer.observe(footerRef.current);
+
+    return () => {
+      observer.disconnect();
+      media.removeEventListener('change', sync);
+    };
+  }, []);
+
+  useEffect(() => {
+    const mascot = mascotRef.current;
+    if (!mascot) return;
+
+    // Emerge from left burrow hole -> step side-to-side across rustlab.rs -> enter right burrow hole -> reverse
+    const keyframes: Keyframe[] = [
+      { left: '1.5%', transform: 'translate(-50%, 26px) scale(0.6) scaleX(1)', opacity: 0, offset: 0 },
+      { left: '3%', transform: 'translate(-50%, 6px) scale(0.9) scaleX(1)', opacity: 1, offset: 0.06 },
+      { left: '6%', transform: 'translate(-50%, 0px) scale(1) scaleX(1)', opacity: 1, offset: 0.1 },
+      { left: '25%', transform: 'translate(-50%, -1px) scale(1) scaleX(1)', opacity: 1, offset: 0.2 },
+      { left: '50%', transform: 'translate(-50%, 0px) scale(1) scaleX(1)', opacity: 1, offset: 0.31 },
+      { left: '75%', transform: 'translate(-50%, -1px) scale(1) scaleX(1)', opacity: 1, offset: 0.41 },
+      { left: '94%', transform: 'translate(-50%, 0px) scale(1) scaleX(1)', opacity: 1, offset: 0.45 },
+      { left: '97%', transform: 'translate(-50%, 10px) scale(0.85) scaleX(1)', opacity: 0.9, offset: 0.48 },
+      { left: '98.5%', transform: 'translate(-50%, 26px) scale(0.6) scaleX(1)', opacity: 0, offset: 0.5 },
+      { left: '98.5%', transform: 'translate(-50%, 26px) scale(0.6) scaleX(-1)', opacity: 0, offset: 0.54 },
+      { left: '97%', transform: 'translate(-50%, 6px) scale(0.9) scaleX(-1)', opacity: 1, offset: 0.58 },
+      { left: '94%', transform: 'translate(-50%, 0px) scale(1) scaleX(-1)', opacity: 1, offset: 0.62 },
+      { left: '75%', transform: 'translate(-50%, -1px) scale(1) scaleX(-1)', opacity: 1, offset: 0.72 },
+      { left: '50%', transform: 'translate(-50%, 0px) scale(1) scaleX(-1)', opacity: 1, offset: 0.82 },
+      { left: '25%', transform: 'translate(-50%, -1px) scale(1) scaleX(-1)', opacity: 1, offset: 0.92 },
+      { left: '6%', transform: 'translate(-50%, 0px) scale(1) scaleX(-1)', opacity: 1, offset: 0.95 },
+      { left: '3%', transform: 'translate(-50%, 10px) scale(0.85) scaleX(-1)', opacity: 0.9, offset: 0.98 },
+      { left: '1.5%', transform: 'translate(-50%, 26px) scale(0.6) scaleX(-1)', opacity: 0, offset: 1 },
+    ];
+
+    const anim = mascot.animate(keyframes, {
+      duration: 9600,
+      iterations: Infinity,
+      easing: 'steps(64, end)',
+    });
+
+    animRef.current = anim;
+    if (reduced) {
+      anim.currentTime = 9500 * 0.31;
+      anim.pause();
+    } else if (!runningRef.current) {
+      anim.pause();
+    }
+
+    return () => {
+      anim.cancel();
+      animRef.current = null;
+    };
+  }, [reduced]);
+
+  useEffect(() => {
+    const anim = animRef.current;
+    if (!anim) return;
+    if (running) anim.play();
+    else anim.pause();
+  }, [running]);
+
+  return (
+    <footer
+      id="footer"
+      ref={footerRef}
+      className="border-t border-border-primary bg-bg-primary px-5 pt-10 pb-6 sm:px-11 sm:pt-12 sm:pb-7"
+    >
+      <div className="flex flex-col justify-between gap-8 md:flex-row md:items-start">
+        <div>
+          <p className="m-0 mb-3 text-2xl font-medium leading-[1.3] tracking-[-0.025em] text-text-primary">
+            Stay curious.
+            <br />
+            Build fearless systems.
+          </p>
+          <p className="m-0 text-sm leading-relaxed text-text-secondary">
+            An interactive Rust documentation and ownership laboratory.
+          </p>
+        </div>
+
+        <nav aria-label="Footer navigation" className="flex flex-wrap gap-x-10 gap-y-6">
+          <div className="flex flex-col items-start">
+            <span className="mb-2 text-xs text-text-tertiary">Explore</span>
+            <Link href="/learn" className="py-1 text-[13px] text-text-primary no-underline hover:text-accent hover:underline underline-offset-4">
+              Learning Roadmap
+            </Link>
+            <Link href="/lab" className="py-1 text-[13px] text-text-primary no-underline hover:text-accent hover:underline underline-offset-4">
+              Rust Lab
+            </Link>
+            <Link href="/projects" className="py-1 text-[13px] text-text-primary no-underline hover:text-accent hover:underline underline-offset-4">
+              Projects
+            </Link>
+            <Link href="/playground" className="py-1 text-[13px] text-text-primary no-underline hover:text-accent hover:underline underline-offset-4">
+              Playground
+            </Link>
+          </div>
+          <div className="flex flex-col items-start">
+            <span className="mb-2 text-xs text-text-tertiary">Documentation</span>
+            <Link href="/docs/getting-started/introduction" className="py-1 text-[13px] text-text-primary no-underline hover:text-accent hover:underline underline-offset-4">
+              Introduction
+            </Link>
+            <Link href="/docs/getting-started/installation" className="py-1 text-[13px] text-text-primary no-underline hover:text-accent hover:underline underline-offset-4">
+              Installation
+            </Link>
+            <Link href="/docs/getting-started/cargo" className="py-1 text-[13px] text-text-primary no-underline hover:text-accent hover:underline underline-offset-4">
+              Cargo Guide
+            </Link>
+            <Link href="/docs/ownership/what-is-ownership" className="py-1 text-[13px] text-text-primary no-underline hover:text-accent hover:underline underline-offset-4">
+              Ownership
+            </Link>
+          </div>
+          <div className="flex flex-col items-start">
+            <span className="mb-2 text-xs text-text-tertiary">Resources</span>
+            <a
+              href="https://doc.rust-lang.org/book/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 py-1 text-[13px] text-text-primary no-underline hover:text-accent hover:underline underline-offset-4"
+            >
+              The Rust Book <Icon name="arrow-up-right" size={13} />
+            </a>
+            <a
+              href="https://rust-lang.org/tools/install/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 py-1 text-[13px] text-text-primary no-underline hover:text-accent hover:underline underline-offset-4"
+            >
+              Install Rust <Icon name="arrow-up-right" size={13} />
+            </a>
+            <a
+              href="https://rustacean.net/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 py-1 text-[13px] text-text-primary no-underline hover:text-accent hover:underline underline-offset-4"
+            >
+              Ferris the Crab <Icon name="arrow-up-right" size={13} />
+            </a>
+          </div>
+        </nav>
+      </div>
+
+      {/* Giant pixel wordmark with left & right crab burrow holes */}
+      <div className="relative mt-10 mb-6 select-none">
+        {/* Wordmark */}
+        <div
+          role="img"
+          aria-label="rustlab.rs"
+          className="text-center font-normal leading-[1.1] tracking-[-0.055em] whitespace-nowrap pt-4 pb-10 text-[clamp(44px,13.5vw,132px)]"
+          style={{ fontFamily: 'var(--font-display-stack)' }}
+        >
+          <span>rustlab</span>
+          <span className="text-accent">.rs</span>
+        </div>
+
+        {/* Burrow track at wordmark baseline */}
+        <div className="relative h-10 overflow-hidden" aria-hidden="true">
+          {/* Left burrow hole */}
+          <div className="absolute bottom-0 left-0 z-10 h-4 w-12 rounded-full bg-neutral-900 dark:bg-neutral-950 ring-2 ring-border-secondary shadow-inner" />
+          {/* Right burrow hole */}
+          <div className="absolute bottom-0 right-0 z-10 h-4 w-12 rounded-full bg-neutral-900 dark:bg-neutral-950 ring-2 ring-border-secondary shadow-inner" />
+          {/* Ground line */}
+          <div className="absolute inset-x-4 bottom-2 h-px bg-border-primary" />
+
+          {/* Pixelated walking Ferris */}
+          <div
+            ref={mascotRef}
+            className="absolute bottom-2 z-20 w-[48px] h-[34px] pointer-events-none"
+          >
+            <PixelCrabWalking size={48} walking={running} />
+          </div>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-4 border-t border-border-primary pt-5 text-xs text-text-tertiary">
+        <div className="flex flex-col gap-0.5">
+          <span className="text-text-primary font-medium">RustLab — Open Source Interactive Rust Docs</span>
+          <span>MIT Licensed · Mascot: Ferris the Rustacean (CC0)</span>
+        </div>
+
+        <button
+          type="button"
+          disabled={reduced}
+          onClick={() => setPaused((p) => !p)}
+          aria-label={paused ? 'Resume Ferris burrow animation' : 'Pause Ferris burrow animation'}
+          title={paused ? 'Play Ferris animation' : 'Pause Ferris animation'}
+          className="inline-flex size-10 shrink-0 items-center justify-center rounded-[9px] border border-border-primary bg-bg-primary text-text-secondary cursor-pointer shadow-xs transition-colors hover:bg-bg-hover hover:text-text-primary disabled:opacity-50"
+        >
+          <MorphingIcon active={paused || reduced} from="pause" to="play" size={15} spring="snappy" />
+        </button>
+      </div>
+    </footer>
+  );
+}
