@@ -164,6 +164,25 @@ export function LandingFooter() {
               Ferris the Crab <Icon name="arrow-up-right" size={13} />
             </a>
           </div>
+          <div className="flex flex-col items-start">
+            <span className="mb-2 text-xs text-text-tertiary">Support</span>
+            <a
+              href="https://buymeacoffee.com/tanweerjamal"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 py-1 text-[13px] text-text-primary no-underline hover:text-accent hover:underline underline-offset-4"
+            >
+              Buy me a coffee <Icon name="arrow-up-right" size={13} />
+            </a>
+            <a
+              href="https://github.com/npm-run-tanweer/rustlab"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 py-1 text-[13px] text-text-primary no-underline hover:text-accent hover:underline underline-offset-4"
+            >
+              GitHub <Icon name="arrow-up-right" size={13} />
+            </a>
+          </div>
         </nav>
       </div>
 
@@ -192,29 +211,68 @@ export function LandingFooter() {
           {/* Pixelated walking Ferris */}
           <div
             ref={mascotRef}
-            className="absolute bottom-2 z-20 w-[48px] h-[34px] pointer-events-none"
+            className="absolute bottom-2 z-20 w-[56px] h-[38px] pointer-events-none"
           >
-            <PixelCrabWalking size={48} walking={running} />
+            <PixelCrabWalking size={56} walking={running} />
           </div>
         </div>
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-4 border-t border-border-primary pt-5 text-xs text-text-tertiary">
         <div className="flex flex-col gap-0.5">
-          <span className="text-text-primary font-medium">RustLab — Open Source Interactive Rust Docs</span>
-          <span>MIT Licensed · Mascot: Ferris the Rustacean (CC0)</span>
+          <span className="text-text-secondary">
+            Curated by{' '}
+            <a
+              href="https://github.com/npm-run-tanweer"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-medium text-text-primary no-underline hover:text-accent hover:underline underline-offset-4"
+            >
+              Tanweer Jamal
+            </a>
+          </span>
+          <span>© {new Date().getFullYear()} All Rights Reserved · MIT Licensed</span>
         </div>
 
-        <button
-          type="button"
-          disabled={reduced}
-          onClick={() => setPaused((p) => !p)}
-          aria-label={paused ? 'Resume Ferris burrow animation' : 'Pause Ferris burrow animation'}
-          title={paused ? 'Play Ferris animation' : 'Pause Ferris animation'}
-          className="inline-flex size-10 shrink-0 items-center justify-center rounded-[9px] border border-border-primary bg-bg-primary text-text-secondary cursor-pointer shadow-xs transition-colors hover:bg-bg-hover hover:text-text-primary disabled:opacity-50"
-        >
-          <MorphingIcon active={paused || reduced} from="pause" to="play" size={15} spring="snappy" />
-        </button>
+        <div className="flex items-center gap-2">
+          <a
+            href="https://buymeacoffee.com/tanweerjamal"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex h-10 items-center gap-2 rounded-[9px] border border-border-primary bg-bg-primary px-3.5 text-[13px] font-medium text-text-primary no-underline shadow-xs transition-colors hover:bg-bg-hover"
+          >
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.9"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+              className="text-accent shrink-0"
+            >
+              <path d="M17 8h1a4 4 0 1 1 0 8h-1" />
+              <path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z" />
+              <line x1="6" x2="6" y1="2" y2="4" />
+              <line x1="10" x2="10" y1="2" y2="4" />
+              <line x1="14" x2="14" y1="2" y2="4" />
+            </svg>
+            <span>Buy me a coffee</span>
+          </a>
+
+          <button
+            type="button"
+            disabled={reduced}
+            onClick={() => setPaused((p) => !p)}
+            aria-label={paused ? 'Resume Ferris burrow animation' : 'Pause Ferris burrow animation'}
+            title={paused ? 'Play Ferris animation' : 'Pause Ferris animation'}
+            className="inline-flex size-10 shrink-0 items-center justify-center rounded-[9px] border border-border-primary bg-bg-primary text-text-secondary cursor-pointer shadow-xs transition-colors hover:bg-bg-hover hover:text-text-primary disabled:opacity-50"
+          >
+            <MorphingIcon active={paused || reduced} from="pause" to="play" size={15} spring="snappy" />
+          </button>
+        </div>
       </div>
     </footer>
   );
