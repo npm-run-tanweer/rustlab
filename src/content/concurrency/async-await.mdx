@@ -1,24 +1,173 @@
-# Async/Await
+# Async / Await
 
-`async fn` compiles into a state machine implementing `Future`, suspending cleanly at `.await` points without blocking an OS thread.
+Imagine writing a chat proxy handling **50,000 idle WebSocket connections** at once. Spawning 50,000 OS threads (`std::thread::spawn`) burns gigabytes of kernel thread stacks and wastes CPU cycles context-switching sleeping threads!
+
+Rust solves massive I/O concurrency using **cooperative `async` / `.await` multitasking**: tiny stackless state machines multiplexed onto a handful of OS threads—with **zero hidden runtime bundled into `std`**.
+
+## Introduction: Zero-Cost Stackless Futures
+
+In JavaScript or Go, creating a Promise or spawning a goroutine **starts executing immediately** on an implicit built-in runtime.
+
+In Rust, **`async fn` does NOTHING until polled**:
+1. Calling an `async fn` returns a **lazy state-machine object** implementing `std::future::Future`.
+2. Execution progresses step by step only when an **executor** (like Tokio, `smol`, or `futures::executor`) drives `.poll(...)` forward.
+3. Whenever an `.await` hits pending I/O (waiting for a TCP packet or timer), the task **yields cooperatively**, letting the executor thread run thousands of other ready tasks!
+
+Prerequisites before continuing:
+- [Traits](/docs/generics-traits/traits)
+- [Concurrency Fundamentals](/docs/concurrency/fundamentals)
+
+---
+
+## Conceptual Explanation
+
+### What `async fn` Actually Returns
 
 ```rust
-async fn compute(n: i32) -> i32 {
-    n * 2
+// Rust 2021 (pure std — demonstrates lazy Future compilation cleanly!)
+use std::future::Future;
+
+async fn compute_badge(level: u32) -> String {
+    format!("Rustacean L{level}")
+}
+
+// Equivalent desugared return type (`async fn` syntax sugar):
+fn compute_badge_desugared(level: u32) -> impl Future<Output = String> {
+    async move { format!("Rustacean L{level}") }
 }
 
 fn main() {
-    let _future = compute(21);
-    println!("Async functions return lazy Futures until polled by an executor.");
+    // Calling `compute_badge(5)` creates the Future state machine—nothing runs yet!
+    let _lazy_future = compute_badge(5);
+    let _same_future = compute_badge_desugared(5);
+
+    println!("Futures are lazy in Rust: attach an executor (like tokio::main) to run them!");
 }
 ```
 
 ### Expected Output
 
 ```text
-Async functions return lazy Futures until polled by an executor.
+Futures are lazy in Rust: attach an executor (like tokio::main) to run them!
 ```
 
-## Key Takeaways
+### Multi-Step Async Flow (Requires `tokio` Crate in `Cargo.toml`)
 
-- Language syntax (`async`/`.await` and `Future`) is built into `core`/`std`; execution requires an async runtime like Tokio.
+In a Cargo project with `tokio = { version = "1", features = ["full"] }`, `.await` pauses cleanly without blocking the underlying OS worker thread:
+
+```rust
+// Requires `tokio` crate in Cargo.toml:
+use tokio::time::{sleep, Duration};
+
+async fn fetch_user(id: u32) -> String {
+    // `.await` yields control back to Tokio while the OS timer ticks!
+    sleep(Duration::from_millis(50)).await;
+    format!("user-{id}")
+}
+
+#[tokio::main]
+async fn main() {
+    let user = fetch_user(42).await;
+    println!("Loaded: {user}");
+}
+```
+
+---
+
+## Internal Working: Compiler-Generated State Machines & Wakers
+
+How can 100,000 concurrent async connections fit in just a few megabytes of RAM?
+
+1. **Desugaring `async fn` Into an `enum` State Machine:**
+   Instead of allocating a 2 MB OS stack per task, `rustc` transforms an `async fn` into an exact **compact state-machine `enum`** containing **only** the variables live across each `.await` suspension point:
+   - **State 0 (`Start`):** Before the first `.await`.
+   - **State 1 (`WaitingOnTimer`):** Holds locals needed *after* `sleep(...).await` resumes.
+   - **State 2 (`Done`):** Finished!
+   A simple network handler often compiles down to just **64–256 bytes** inline!
+2. **Pull-Based Polling (`Future::poll`) + `Waker`:**
+   ```rust
+   pub trait Future {
+       type Output;
+       fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output>;
+   }
+   ```
+   - Returning `Poll::Pending` tells the executor: *"I'm waiting on I/O/timer; don't busy-loop me—wake me using `cx.waker().wake()` when the OS epoll/kqueue/IOCP reactor signals readiness!"*
+   - Returning `Poll::Ready(val)` finishes the future with `val`.
+3. **Why Dropping a Future Cancels It Automatically:**
+   Because a Future is just an inert `enum` struct until polled, dropping an incomplete Future (e.g., on timeout) immediately drops its saved fields and cancels pending work cleanly with zero GC or orphan threads!
+
+---
+
+## Visual Explanation: State Machine Polling Lifecycle
+
+Trace how an `async fn` transitions across `State 0 -> Poll::Pending -> Waker -> Poll::Ready`:
+
+<ConcurrencyExplorer preset="async-poll" />
+
+And compare OS thread stacks vs compact `Future` state machines:
+
+<ConcurrencyDiagram kind="async-future" />
+
+---
+
+## Common Mistakes
+
+### 1. Expecting an `async fn` Call to Execute Without `.await` or Spawning
+
+```rust
+async fn save_metrics() { println!("saving..."); }
+
+async fn handler() {
+    save_metrics(); // WARNING unused_must_use: Futures do nothing unless `.await`ed or polled!
+}
+```
+
+`rustc` emits a helpful `#[must_use]` warning immediately: **futures that must be used** do zero work unless you `.await` them or pass them to `tokio::spawn`!
+
+### 2. Calling Blocking `std::thread::sleep` or `std::fs` Inside `async fn`
+
+Calling `std::thread::sleep` inside an async task **freezes the entire OS worker thread** shared by hundreds of other async tasks! Always use async equivalents (`tokio::time::sleep`, `tokio::fs`) or offload heavy CPU/blocking work via `tokio::task::spawn_blocking`.
+
+---
+
+## Practical Applications
+
+- **High-concurrency APIs & proxies:** Web servers (`axum`, `actix-web`), gRPC (`tonic`), WebSockets, and database drivers handle tens of thousands of simultaneous sockets cleanly.
+- **Clean cancellation & timeouts:** Wrapping any future in `tokio::time::timeout(dur, future)` automatically cancels in-flight async operations cleanly just by dropping the `Future`!
+
+---
+
+## Exercises
+
+1. Desugar an `async fn double(x: i32) -> i32` into a `fn double(x: i32) -> impl Future<Output = i32>` using an `async move` block, verifying why both compile identically.
+2. Identify every local variable stored in the compiler-generated state machine of:
+   `async fn foo() { let a = 1; bar().await; println!("{a}"); }` vs `async fn bar_drop() { { let a = 1; println!("{a}"); } bar().await; }`.
+
+<KnowledgeCheck
+  question="What actually runs when you write `let fut = fetch_data();` inside an async function without `.await`ing or spawning `fut`?"
+  options={[
+    "`fetch_data()` starts running immediately on a background OS thread",
+    "Nothing inside `fetch_data()` executes yet—it merely constructs a lazy `Future` state-machine value that stays paused until polled",
+    "`fetch_data()` blocks the main thread until network bytes arrive",
+    "The compiler forbids storing a `Future` in a variable"
+  ]}
+  answer={1}
+  explanation="Rust `Future`s are pull-based (lazy). Calling an `async fn` constructs the state machine without running its body until `.await` (or `tokio::spawn` / an executor) polls it."
+  conceptLink="/docs/concurrency/futures-pin"
+  conceptLabel="Next: Futures and Pin<&mut Self>"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "`async fn` compiles into a compact, lazy state-machine `Future` that does zero work until polled.",
+    "`.await` suspends cooperatively (`Poll::Pending`) without blocking OS threads; OS reactors invoke `Waker` when ready.",
+    "Dropping an unfinished `Future` cancels it cleanly with zero leaked state.",
+    "Never block an async executor thread with `std::thread::sleep` or heavy synchronous CPU work—use async I/O or `spawn_blocking`."
+  ]}
+/>
+
+**Next:** [Futures and `Pin`](/docs/concurrency/futures-pin) · [Concurrent Task Execution](/docs/concurrency/task-execution) · **Reference:** [Asynchronous Programming in Rust](https://rust-lang.github.io/async-book/)

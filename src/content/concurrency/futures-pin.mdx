@@ -1,23 +1,173 @@
-# Futures and Pin
+# Futures and `Pin`
 
-Self-referential async state machines cannot safely move in memory after being polled, so `Future::poll` accepts `Pin<&mut Self>`.
+If you ever inspect `std::future::Future::poll`, one parameter immediately catches the eye:
 
 ```rust
-use std::pin::Pin;
+fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output>;
+```
 
-fn main() {
-    let mut value = String::from("pinned");
-    let pinned = Pin::new(&mut value);
-    println!("Pinned len = {}", pinned.len());
+Why does `poll` take **`Pin<&mut Self>`** instead of plain `&mut Self`? Understanding **`Pin`** unlocks the most famously mysterious corner of async Rust—and it rests on a surprisingly concrete memory diagram!
+
+## Introduction: Why Self-Referential Futures Must Not Move
+
+Recall from [Async / Await](/docs/concurrency/async-await) that `rustc` compiles an `async fn` into an inline `enum` state machine holding local variables across `.await` points.
+
+Now look at what happens when an `async fn` holds a **reference to one of its own local variables** across an `.await`:
+
+```rust
+async fn self_referential() {
+    let buffer = [1_u8; 64];     // Stored in Future field `buffer`
+    let slice = &buffer[0..16];  // Stored in Future field `slice` pointing -> `&self.buffer`!
+    send_chunk(slice).await;     // Suspended HERE with BOTH `buffer` and `slice` live!
 }
 ```
 
-### Expected Output
+At that `.await` pause:
+- `buffer` sits inside the Future struct at address `0x1000`.
+- `slice` is a pointer inside that **same Future struct** storing `0x1000`!
 
-```text
-Pinned len = 6
+Now imagine someone called `std::mem::swap(&mut fut1, &mut fut2)` or moved `fut1` into a `Vec` that reallocated from `0x1000` to `0x5000`:
+- `buffer` moves to `0x5000`...
+- **Yet `slice` still stores `0x1000` — a dangling pointer!**
+
+Rust solves this permanently with **`std::pin::Pin<P>`** (*a pointer wrapper promising the pointee will never move in memory again*).
+
+Prerequisites before continuing:
+- [Async / Await](/docs/concurrency/async-await)
+- [Lifetimes in Structs](/docs/generics-traits/lifetimes-structs)
+
+---
+
+## Conceptual Explanation
+
+### How `Pin<P>` Protects Memory Without Blocking Normal Types (`Unpin`)
+
+`Pin<P>` wraps a **pointer type** (`Pin<&mut T>`, `Pin<Box<T>>`, `Pin<Arc<T>>`):
+- Once a `!Unpin` value is pinned (`Box::pin(fut)` or `std::pin::pin!(fut)`), **safe Rust forbids extracting `&mut T` or moving `T` out** (no `mem::swap`, no moving out of `Box`), guaranteeing `T`'s memory address stays fixed until `Drop` runs!
+- Meanwhile, **99% of ordinary types (`i32`, `String`, `Vec<T>`, normal structs)** contain *no* self-referential internal pointers and automatically implement the **`Unpin`** marker auto-trait! For any `T: Unpin`, `Pin<&mut T>` hands back `&mut T` freely (`Pin::get_mut`) because moving an `i32` or `String` never breaks internal self-references!
+
+```rust
+// Rust 2021 (pure std!)
+use std::pin::{pin, Pin};
+
+fn inspect_pinned_bytes(pinned: Pin<&mut String>) {
+    // `String` implements `Unpin`, so mutating via Pin works cleanly:
+    let mutable_ref: &mut String = Pin::into_inner(pinned);
+    mutable_ref.push_str(" in RAM!");
+}
+
+fn main() {
+    // 1. Heap pinning works for ANY `T` (including `!Unpin` compiler-generated futures!)
+    let mut heap_pinned: Pin<Box<String>> = Box::pin(String::from("Stay put"));
+    println!("heap pinned address = {:p}", &*heap_pinned);
+
+    // 2. Stack pinning cleanly with `std::pin::pin!` macro (stabilized Rust 1.68!):
+    let mut stack_pinned = pin!(String::from("Pinned on stack"));
+    inspect_pinned_bytes(stack_pinned.as_mut());
+    println!("{stack_pinned} | heap={heap_pinned}");
+}
 ```
 
-## Key Takeaways
+### Expected Output (Hex Pointer Address Varies Per Run)
 
-- `Box::pin` pins heap-allocated futures so executors can poll them safely.
+```text
+heap pinned address = 0x55a1b2c3d010
+Pinned on stack in RAM! | heap=Stay put
+```
+
+*(Note: `std::pin::pin!` stabilized in **Rust 1.68**, replacing external `futures::pin_mut!` for ergonomic stack pinning!)*
+
+---
+
+## Internal Working: The Pin Drop Guarantee & `PhantomPinned`
+
+1. **`Unpin` Auto-Trait vs `PhantomPinned`:**
+   - Almost every type implements `Unpin` automatically unless it contains a `std::marker::PhantomPinned` field—which is exactly what compiler-generated `async` Future state machines contain!
+2. **The Drop Guarantee:**
+   If a `!Unpin` object is pinned in memory, **`Pin`'s contract guarantees its memory will NOT be overwritten or reused until `Drop::drop` runs on that exact address**.
+3. **Why Polling a Custom `Future` on a Stack Variable Usually Needs `pin!`:**
+   If you create `let fut = my_async_fn();` on the stack, `fut` isn't pinned yet (you can still move it freely into a `Box` or another function!). **The instant you call `.await` or `poll`**, you must pin it (`Box::pin(fut)` on heap, or `std::pin::pin!(fut)` on stack) so it freezes at its current memory address for the rest of its life!
+4. **Structural Pinning (`pin-project`):**
+   If you hand-write a `Future` wrapper struct `Timeout<F>` containing an inner future `inner: F`, accessing `Pin<&mut F>` from `Pin<&mut Timeout<F>>` uses either the safe **`pin-project-lite`** crate or carefully audited `unsafe { self.map_unchecked_mut(|s| &mut s.inner) }` projections.
+
+---
+
+## Visual Explanation: Why Moving a Polled Future Breaks Self-References
+
+See how a suspended `async fn` holds an internal pointer `&self.buffer` across `.await`, and how `Pin` prevents memory relocation:
+
+<ConcurrencyDiagram kind="async-future" />
+
+---
+
+## Common Mistakes
+
+### 1. Polling an Unpinned `!Unpin` Future Directly (`E0277`)
+
+<CodeComparison
+  leftTitle="Error: Unboxed Trait Object or Poll Without Pin (E0277)"
+  leftStatus="error"
+  leftCode={`async fn step() {}
+fn manual_poll(mut f: impl std::future::Future) {
+    // Error E0277: \`impl Future\` does NOT implement \`Unpin\`,
+    // so \`Pin::new(&mut f)\` is rejected!
+    let _p = std::pin::Pin::new(&mut f);
+}`}
+  rightTitle="Fixed: Pin on Stack (pin!) or Heap (Box::pin)"
+  rightStatus="ok"
+  rightCode={`use std::pin::pin;
+
+async fn step() {}
+fn manual_poll(f: impl std::future::Future) {
+    let _pinned_on_stack = pin!(f); // Zero heap alloc, safe Pin<&mut F>!
+    // Or \`let mut boxed = Box::pin(f);\` when returning/storing!
+}`}
+  caption="`Pin::new` only works on `Unpin` types; use `std::pin::pin!` (stack) or `Box::pin` (heap) for arbitrary futures."
+/>
+
+### 2. Boxing Every `.await` Call Needlessly
+
+When you simply write `my_async_fn().await`, the async compiler handles pinning internally **with zero heap allocation**! You only need `Box::pin` when erasing types into `Pin<Box<dyn Future>>` (e.g., recursive async functions or heterogeneous `Vec<Pin<Box<dyn Future>>>`).
+
+---
+
+## Practical Applications
+
+- **Recursive `async fn` (`E0733`):** Just like recursive `enum List` needs `Box<List>`, a recursive `async fn` cannot contain its own state-machine size infinitely! Wrapping recursive calls in `Box::pin(async move { ... }).await` breaks the infinite size cycle cleanly.
+- **Zero-alloc stack polling & `tokio::select!`:** `tokio::pin!(fut);` / `std::pin::pin!(fut);` lets you `.await` or borrow a single `Future` inside multiple iterations of a `tokio::select!` loop without restarting it!
+
+---
+
+## Exercises
+
+1. Write a minimal `struct MyFuture { done: bool }` implementing `std::future::Future` returning `Poll::Ready(42)`—notice why `Pin<&mut Self>` lets you write `self.get_mut().done = true` automatically when `MyFuture` has no `PhantomPinned` field (`Unpin`!).
+2. Add `_pin: std::marker::PhantomPinned` to `MyFuture` and observe `rustc` refusing `Pin::new(&mut my_fut)` while `std::pin::pin!(my_fut)` succeeds!
+
+<KnowledgeCheck
+  question="Why does `Future::poll` require `Pin<&mut Self>` instead of `&mut Self`?"
+  options={[
+    "To allocate every future automatically onto the heap",
+    "Because an `async` state machine paused at `.await` can store internal pointers to its own local fields; moving it afterward via `&mut Self` (e.g., `mem::swap`) would dangle those self-references",
+    "Because `&mut Self` is not allowed on traits",
+    "To prevent `Future`s from being dropped"
+  ]}
+  answer={1}
+  explanation="Once a self-referential state machine has been polled, moving its bytes in memory would invalidate internal pointers into its own struct fields. `Pin<&mut Self>` enforces at the type level that `!Unpin` futures cannot be moved out of their memory location."
+  conceptLink="/docs/concurrency/task-execution"
+  conceptLabel="Next: Concurrent Task Execution"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "`Pin<P>` freezes the memory address of `!Unpin` types (such as self-referential `async` state machines) until `Drop`.",
+    "Most everyday types implement `Unpin` automatically, meaning `Pin` imposes zero restriction on them.",
+    "Pin futures on the stack with `std::pin::pin!(fut)` (Rust 1.68+) or on the heap with `Box::pin(fut)`.",
+    "Recursive `async fn`s and dynamic `Vec<Pin<Box<dyn Future>>>` collections use `Box::pin` to give them fixed size."
+  ]}
+/>
+
+**Next:** [Concurrent Task Execution](/docs/concurrency/task-execution) · [Executors & Tokio](/docs/concurrency/tokio) · **Reference:** [std::pin Module Docs](https://doc.rust-lang.org/std/pin/index.html)

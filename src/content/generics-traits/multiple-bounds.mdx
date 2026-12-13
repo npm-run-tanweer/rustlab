@@ -1,25 +1,148 @@
 # Multiple Trait Bounds
 
-Combine multiple required traits using `+`.
+Real algorithms rarely need just *one* capability from a generic parameter. Comparing and printing items needs `PartialOrd + Display`. Caching and sending shared values across threads needs `Clone + Send + Sync`.
+
+Rust composes trait bounds cleanly with **`+` syntax**.
+
+## Introduction: Composing Independent Capabilities
+
+Instead of creating bloated inheritance hierarchies (`PrintableComparableCloneableObject`), Rust lets you combine granular, single-purpose traits **ad hoc** right in the function signature:
+
+- `T: Debug + Clone`
+- `x: &(impl Display + PartialEq)`
+- `T: Send + Sync + 'static` (combining traits with a lifetime bound!)
+
+Prerequisites before continuing:
+- [Trait Bounds](/docs/generics-traits/trait-bounds)
+- [Traits](/docs/generics-traits/traits)
+
+---
+
+## Conceptual Explanation
+
+### Combining Multiple Traits and Lifetime Bounds With `+`
 
 ```rust
+// Rust 2021
 use std::fmt::{Debug, Display};
 
-fn inspect<T: Debug + Display>(val: &T) {
-    println!("Display: {val} | Debug: {val:?}");
+fn audit_pair<T: Display + Debug + PartialOrd>(left: &T, right: &T) {
+    let relation = if left > right { ">" } else { "<=" };
+    println!("Display: {left} {relation} {right} | Debug: ({left:?}, {right:?})");
+}
+
+// Combining `impl Trait` with multiple bounds at argument position
+fn clone_and_show(item: &(impl Display + Clone)) -> String {
+    let copy = item.clone();
+    format!("cloned: {copy}")
 }
 
 fn main() {
-    inspect(&"RustLab");
+    audit_pair(&"zebra", &"ant");
+    audit_pair(&42, &100);
+    println!("{}", clone_and_show(&"Ferris"));
 }
 ```
 
 ### Expected Output
 
 ```text
-Display: RustLab | Debug: "RustLab"
+Display: zebra > ant | Debug: ("zebra", "ant")
+Display: 42 <= 100 | Debug: (42, 100)
+cloned: Ferris
 ```
 
-## Key Takeaways
+### Composing Common Trait Combinations (`HashMap` Keys, Thread Safety)
 
-- Use `+` to require multiple traits simultaneously.
+Certain Rust standard library operations naturally require pairs of traits together:
+- **`HashMap<K, V>` keys:** `K: Eq + Hash` (`Eq` guarantees total equivalence; `Hash` ensures equal keys hash identically).
+- **Spawning OS threads:** Closures and captured state require `Send + 'static`.
+- **Arithmetic generic algorithms:** `T: Copy + std::ops::Add<Output = T> + Default`.
+
+---
+
+## Internal Working: Trait Bounds Inside `rustc` & Vtable Limitations
+
+1. **Zero Additive Runtime Cost (Static Dispatch):**
+   Whether `T` has one bound (`T: Display`) or five (`T: Display + Debug + Clone + Eq + Hash`), **monomorphization** stamps out a specialized function for the concrete type `T`. Adding more bounds **adds zero runtime cost**!
+2. **Important Contrast With Trait Objects (`dyn Trait`):**
+   With dynamic dispatch (`dyn`), Rust allows **only one non-auto data trait** in a trait object!
+   - `Box<dyn Display + Send + Sync>` → **Valid**, because `Send` and `Sync` are auto marker traits (no vtable methods).
+   - `Box<dyn Display + Debug>` → **Error `E0225`** (`only auto traits can be used as additional traits in a trait object`)! To combine multiple method-bearing traits behind `dyn`, define a supertrait `trait PrintBoth: Display + Debug {}` with a blanket impl and use `dyn PrintBoth`.
+
+---
+
+## Visual Explanation: Composing Independent Traits
+
+See how `+` combines separate capability contracts cleanly under static dispatch vs `dyn` auto-trait limits:
+
+<TraitAndGenericDiagram kind="bounds-where" />
+
+---
+
+## Common Mistakes
+
+### 1. Writing `impl Display + Debug` Without Parentheses in Reference Types
+
+<CodeComparison
+  leftTitle="Ambiguous / Parse Error Without Grouping"
+  leftStatus="error"
+  leftCode={`// Compiler warns/errors on \`&impl A + B\` precedence without parentheses in older/certain contexts!
+fn bad(x: &dyn Display + Send) { ... } // Unclear whether Send binds to dyn or reference`}
+  rightTitle="Explicit Parentheses Around Multiple Bounds"
+  rightStatus="ok"
+  rightCode={`fn good_static(x: &(impl Display + Debug)) {
+    println!("{x} ({x:?})");
+}
+fn good_dyn(x: &(dyn Display + Send)) {
+    println!("{x}");
+}`}
+  caption="Wrapping `(impl A + B)` or `(dyn A + Send)` in parentheses makes reference grouping crystal clear."
+/>
+
+### 2. Adding Unneeded Bounds Like `Clone` When `&T` Works
+
+Only demand the **minimum** traits your function body actually needs. Requiring `Debug + Clone + PartialEq` when you only log `{x:?}` unnecessarily locks callers out!
+
+---
+
+## Practical Applications
+
+- **Generic cache or index types:** `struct Cache<K: Eq + Hash, V: Clone>` expresses exact key/value contracts directly on the type or its `impl` blocks.
+- **Minimal API surface:** Notice `HashMap::new()` puts **no** bounds on `K` or `V` on the struct itself; only `.insert()` and `.get()` require `K: Eq + Hash`, keeping struct creation clean.
+
+---
+
+## Exercises
+
+1. Write `fn unique_sorted<T: Ord + Clone>(items: &[T]) -> Vec<T>` that clones into a `Vec`, sorts, and calls `.dedup()`, testing it on both `&[i32]` and `&[&str]`.
+2. Try passing a struct deriving only `Debug` (not `Display`) into `audit_pair` and read `rustc`'s exact `E0277` diagnostic explaining the missing trait.
+
+<KnowledgeCheck
+  question="Why does `Box<dyn std::fmt::Debug + std::fmt::Display>` fail to compile (`E0225`), while `fn show<T: Debug + Display>(x: &T)` succeeds?"
+  options={[
+    "Because `Debug` and `Display` cannot be implemented on the same struct",
+    "Generic functions use static dispatch (monomorphization), which handles arbitrary `+` trait bounds; trait objects (`dyn`) store a single vtable pointer and allow only one non-auto trait plus auto traits (`Send`, `Sync`, `Unpin`)",
+    "`Box` only supports Copy types",
+    "Dynamic dispatch requires `Clone`"
+  ]}
+  answer={1}
+  explanation="With generics, `rustc` resolves every trait's methods statically at compile time. With `dyn`, a single vtable pointer represents one primary trait's methods (plus marker auto traits like `Send + Sync`); combining two non-auto traits dynamically requires a custom supertrait."
+  conceptLink="/docs/generics-traits/where-clauses"
+  conceptLabel="Next: where Clauses"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "Use `+` to combine multiple trait bounds (`T: Debug + Clone`) and lifetime bounds (`T: Send + 'static`).",
+    "Additional static trait bounds add zero runtime dispatch cost.",
+    "Parenthesize `& (impl A + B)` and `& (dyn A + Send)` for unambiguous precedence.",
+    "Keep bounds as minimal as possible (often on `impl` methods rather than `struct` definitions) for maximum caller flexibility."
+  ]}
+/>
+
+**Next:** [`where` Clauses](/docs/generics-traits/where-clauses) · [Trait Objects](/docs/generics-traits/trait-objects) · **Reference:** [The Rust Book Ch. 10.2](https://doc.rust-lang.org/book/ch10-02-traits.html)

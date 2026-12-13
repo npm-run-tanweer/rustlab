@@ -1,24 +1,171 @@
-# Send and Sync
+# `Send` and `Sync`
 
-- **`Send`**: Safe to transfer ownership across thread boundaries.
-- **`Sync`**: Safe to share references (`&T`) across threads (`T: Sync` iff `&T: Send`).
+How does Rust magically know that `String`, `Vec<i32>`, and `Arc<Mutex<i32>>` are safe to use across threads, while `Rc<i32>`, `RefCell<i32>`, and `*const T` raw pointers must be rejected by the compiler?
+
+It isn't hardcoded magic inside `thread::spawn`. Every concurrency check in Rust rests on just **two standard-library marker traits**: **`Send`** and **`Sync`**.
+
+## Introduction: The Two Thread-Safety Marker Traits
+
+`Send` and `Sync` have **zero methods**—they act purely as compile-time guarantees (like type-level certificates):
+
+1. **`Send`:** *"It is safe to **transfer ownership** of a value of type `T` to another thread."*
+2. **`Sync`:** *"It is safe for **multiple threads to read** `&T` concurrently."*  
+   Formally, Rust defines `Sync` precisely via `Send`:  
+   **`T` is `Sync` if and only if `&T` is `Send`!**
+
+Think about that equivalence for a second: if sending a shared reference `&T` to another thread lets two threads hold `&T` simultaneously, `&T` being `Send` literally *means* `T` can safely be accessed from two threads via `&T` at once!
+
+Prerequisites before continuing:
+- [`Rc<T>`](/docs/advanced-rust/rc) & [`Arc<T>`](/docs/advanced-rust/arc)
+- [`RefCell<T>`](/docs/advanced-rust/refcell) & [`Mutex<T>`](/docs/advanced-rust/mutex)
+
+---
+
+## Conceptual Explanation
+
+### Automatic Derivation & Classic Counterexamples
+
+Almost every composite struct or enum you create **automatically** implements `Send` and `Sync` whenever **all of its fields** implement `Send` and `Sync`!
+
+| Type | `Send`? | `Sync`? | Why? |
+|---|---|---|---|
+| Primitives (`i32`, `bool`, `String`, `Vec<T>`) | Yes (if `T: Send`) | Yes (if `T: Sync`) | No unsynchronized shared state |
+| `Rc<T>` | **No (`!Send`)** | **No (`!Sync`)** | Uses non-atomic ref counts (`Cell`) |
+| `Cell<T>` / `RefCell<T>` | Yes (if `T: Send`) | **No (`!Sync`)** | Mutates through `&self` without atomic locks (`Send` OK when moved solely to one thread, never shared!) |
+| `MutexGuard<'a, T>` | **No (`!Send`)** | Yes (if `T: Sync`) | OS mutexes on POSIX/Windows must be unlocked by the **same OS thread** that locked them! |
+| `Mutex<T>` / `RwLock<T>` | Yes (if `T: Send`) | **Yes (if `T: Send`)** | Even if `T` has interior non-Sync state like `Cell<i32>`, `Mutex` grants only one thread access at a time! |
+| `Arc<T>` | Yes (if `T: Send + Sync`) | Yes (if `T: Send + Sync`) | Shares `&T` concurrently and drops `T` on whichever thread finishes last |
+| Raw pointers `*const T`, `*mut T` | **No (`!Send`)** | **No (`!Sync`)** | Pointers might reference thread-unsafe or dangling data without compiler proof |
+
+Notice the surprising gems in that table:
+- **`RefCell<T>` IS `Send` (if `T: Send`)!** Moving sole ownership of a `RefCell` into one spawned thread is 100% safe because only *that* thread holds it; sharing `&RefCell` across threads (`Sync`) is what's forbidden!
+- **`Mutex<Cell<i32>>` IS `Sync`!** Because `Mutex` never gives out `&Cell` concurrently without locking, `Mutex` turns a `Send + !Sync` type into `Send + Sync`!
 
 ```rust
-fn assert_send_sync<T: Send + Sync>() {}
+// Rust 2021
+use std::cell::RefCell;
+use std::sync::{Arc, Mutex};
+
+fn assert_send<T: Send>() {}
+fn assert_sync<T: Sync>() {}
+
+#[derive(Debug)]
+struct JobPayload {
+    id: u64,
+    label: String,
+}
 
 fn main() {
-    assert_send_sync::<String>();
-    assert_send_sync::<std::sync::Arc<i32>>();
-    println!("String and Arc<i32> are both Send + Sync!");
+    // Automatically derived `Send + Sync` because both fields are `Send + Sync`:
+    assert_send::<JobPayload>();
+    assert_sync::<JobPayload>();
+
+    // `RefCell<i32>` is Send, NOT Sync:
+    assert_send::<RefCell<i32>>();
+    // assert_sync::<RefCell<i32>>(); // <-- Compile error E0277!
+
+    // Wrapping it in Mutex restores Sync!
+    assert_sync::<Arc<Mutex<i32>>>();
+
+    println!("All Send/Sync static compile-time assertions passed!");
 }
 ```
 
 ### Expected Output
 
 ```text
-String and Arc<i32> are both Send + Sync!
+All Send/Sync static compile-time assertions passed!
 ```
 
-## Key Takeaways
+---
 
-- `Rc<T>` is neither `Send` nor `Sync`; the compiler stops cross-thread misuse automatically.
+## Internal Working: Auto Traits, Negative Impls, and `unsafe impl`
+
+1. **`Send` and `Sync` Are Compiler Auto Traits (OIBITs):**
+   Unlike `Debug` or `Clone`, you never write `#[derive(Send, Sync)]`. The compiler automatically walks struct fields recursively: if `MyStruct` holds one `Rc<u8>`, `MyStruct` immediately becomes `!Send + !Sync` without a single annotation from you!
+2. **Why Implementing `Send`/`Sync` Manually Requires `unsafe impl`:**
+   Because raw pointers (`*mut u8`) opt *out* of automatic `Send`/`Sync` by default, any custom lock-free struct or FFI handle wrapping a raw `*mut c_void` pointer must prove manually that cross-thread usage is safe—then certify that promise with **`unsafe impl Send for MyFfiHandle {}`**.
+   *(Never add `unsafe impl Send` just to "silence a compiler error" unless you have verified the underlying thread-safety contract!)*
+
+---
+
+## Visual Explanation: When Can Data Cross Thread Boundaries?
+
+Compare ownership transfer (`Send`), shared concurrent references (`Sync`), and why `!Send` / `!Sync` guards block unsafe thread crossings:
+
+<CodeComparison
+  leftTitle="Compiler Error: MutexGuard Held Across .await (Not Send)"
+  leftStatus="error"
+  leftCode={`async fn bad(m: Arc<Mutex<i32>>) {
+    let mut guard = m.lock().unwrap();
+    *guard += 1;
+    // Across threads in Tokio, an executor may resume this task on ANOTHER OS thread!
+    // MutexGuard is \`!Send\` -> compile error E0277!
+    some_async_io().await;
+}`}
+  rightTitle="Fixed: Scope MutexGuard Before .await"
+  rightStatus="ok"
+  rightCode={`async fn good(m: Arc<Mutex<i32>>) {
+    {
+        let mut guard = m.lock().unwrap();
+        *guard += 1;
+    } // \`guard\` drops BEFORE \`.await\`, so the Future stays \`Send\`!
+    some_async_io().await;
+}`}
+  caption="Because `MutexGuard` is `!Send`, keeping its scope strictly synchronous keeps `async` futures `Send`."
+/>
+
+---
+
+## Common Mistakes
+
+### 1. Holding `Rc` or `MutexGuard` Across an `.await` in Multi-Threaded Async Tasks
+
+When a future can be migrated across worker threads (`tokio::spawn` requires `Future: Send`), every variable live across an `.await` suspension point becomes a field of the generated future state machine. One single `Rc` or `std::sync::MutexGuard` held across `.await` makes the entire async function `!Send`!
+
+### 2. Adding `unsafe impl Send for MyWrapper` Around an `Rc`
+
+Doing `unsafe impl<T> Send for Wrapper<Rc<T>> {}` compiles and immediately causes **undefined behavior** (corrupted refcounts / double-free) when two threads clone it concurrently.
+
+---
+
+## Practical Applications
+
+- **Library thread-safety tests (`assert_send::<MyClient>()`):** Adding a tiny compile-time test (`fn is_send<T: Send>() {}`) in your crate prevents accidental future commits (e.g., adding an internal `Rc`) from silently breaking downstream multi-threaded users!
+- **Opting out intentionally:** Using `PhantomData<*const ()>` or `PhantomData<Rc<()>>` marks a custom struct `!Send + !Sync` when wrapping OS handles (like thread-local OpenGL contexts or SQLite handles tied to one thread).
+
+---
+
+## Exercises
+
+1. Write compile-time helper functions `fn check_send<T: Send>()` and `fn check_sync<T: Sync>()` and test `String`, `&String`, `RefCell<String>`, `Mutex<RefCell<String>>`, and `Arc<String>`, noting which fail if `check_sync` is called.
+2. Wrap a raw pointer `struct MyHandle(*mut u8);` and check why `thread::spawn(move || drop(h))` rejects it unless thread safety is proven.
+
+<KnowledgeCheck
+  question="Which statement correctly describes `std::cell::RefCell<i32>`?"
+  options={[
+    "It is neither `Send` nor `Sync`",
+    "It is `Send` (safe to move sole ownership to another thread), but `!Sync` (cannot share `&RefCell<i32>` across threads concurrently)",
+    "It is `Sync` because it checks borrows at runtime",
+    "It is `Send + Sync` because `i32` is `Copy`"
+  ]}
+  answer={1}
+  explanation="`RefCell<T>` is `Send` when `T: Send` because moving exclusive ownership to a different thread leaves only one thread accessing it. It is `!Sync` because concurrent `&RefCell` calls to `.borrow()` would race on its non-atomic borrow counter!"
+  conceptLink="/docs/concurrency/atomics"
+  conceptLabel="Next: Atomics and Memory Ordering"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "`Send` means ownership can safely move to another thread; `Sync` means `&T` can safely be shared across threads (`T: Sync` iff `&T: Send`).",
+    "Structs automatically derive `Send`/`Sync` if all their fields are `Send`/`Sync`.",
+    "`Rc<T>` is `!Send + !Sync`; `RefCell<T>` is `Send + !Sync`; `MutexGuard` is `!Send + Sync`; `Arc<Mutex<T>>` is `Send + Sync`.",
+    "Never write `unsafe impl Send/Sync` unless you have formally audited thread-safety invariants."
+  ]}
+/>
+
+**Next:** [Atomics and Memory Ordering](/docs/concurrency/atomics) · [Async / Await](/docs/concurrency/async-await) · **Reference:** [The Rustonomicon: Send and Sync](https://doc.rust-lang.org/nomicon/send-and-sync.html)

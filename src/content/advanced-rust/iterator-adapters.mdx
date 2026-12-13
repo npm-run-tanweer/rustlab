@@ -1,24 +1,163 @@
 # Iterator Adapters
 
-Adapters like `map`, `filter`, `enumerate`, and `take` compose zero-cost transformation pipelines.
+Once data implements [`Iterator`](/docs/advanced-rust/iterators), Rust unlocks over 70 composable building blocks—**adapters** that transform iterators lazily into richer iterators, and **consumers** that drive the pipeline to a final result.
+
+Unlike Python list comprehensions or naive chained JavaScript array methods (`.filter(...).map(...).slice(...)`) that allocate a brand-new intermediate array at every stage, Rust iterator pipelines **fuse into a single tight loop with zero intermediate heap allocations**.
+
+## Introduction: Adapters vs. Consumers
+
+- **Iterator Adapters** (lazy—return a new `impl Iterator`): `map`, `filter`, `filter_map`, `flat_map`, `enumerate`, `zip`, `take`, `skip`, `chain`, `peekable`, `rev`.
+- **Consuming Methods** (eager—call `.next()` until finished or short-circuited): `collect`, `sum`, `fold`, `reduce`, `any`, `all`, `find`, `count`, `min`/`max`, `partition`.
+
+Prerequisites before continuing:
+- [Iterators](/docs/advanced-rust/iterators)
+- [Closures](/docs/advanced-rust/closures)
+
+---
+
+## Conceptual Explanation
+
+### Essential Adapters & Short-Circuiting Consumers
 
 ```rust
+// Rust 2021
 fn main() {
-    let result: Vec<i32> = (1..=10)
-        .filter(|n| n % 2 == 0)
-        .map(|n| n * n)
-        .take(3)
+    let lines = [
+        "10",
+        " # comment",
+        "25",
+        "invalid",
+        "40",
+        "55",
+    ];
+
+    // 1. `filter_map`: filter AND transform in one step without unwrap!
+    // 2. `take(2)`: short-circuits as soon as 2 valid numbers arrive ("40" and "55" never parsed!)
+    let first_two: Vec<i32> = lines
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.starts_with('#'))
+        .filter_map(|s| s.parse::<i32>().ok())
+        .take(2)
         .collect();
-    println!("{result:?}");
+
+    // 3. `enumerate` + `zip`: combine indices and paired slices cleanly
+    let labels = ["alpha", "beta"];
+    let pairs: Vec<_> = labels.iter().zip(first_two.iter()).enumerate().collect();
+
+    // 4. `fold`: accumulate arbitrary state across items
+    let sum_doubled = first_two.iter().fold(0, |acc, &x| acc + x * 2);
+
+    println!("first_two   = {first_two:?}");
+    println!("pairs       = {pairs:?}");
+    println!("sum_doubled = {sum_doubled}");
 }
 ```
 
 ### Expected Output
 
 ```text
-[4, 16, 36]
+first_two   = [10, 25]
+pairs       = [(0, ("alpha", 10)), (1, ("beta", 25))]
+sum_doubled = 70
 ```
 
-## Internal Working
+Look closely at what happened to `"40"` and `"55"` in `lines`: because `.take(2)` returns `None` after yielding `25`, **`.parse()` wasn't even executed on the remaining elements**!
 
-`rustc` and LLVM inline and fuse iterator chains into tight machine loops with no intermediate heap allocations.
+### Collecting Into `Result<Vec<T>, E>` (Short-Circuit Failure!)
+
+Thanks to `FromIterator` implementations in `std`, `.collect()` can invert an iterator of `Result` or `Option` inside-out automatically:
+
+```rust
+// Rust 2021
+fn parse_all(tokens: &[&str]) -> Result<Vec<i32>, std::num::ParseIntError> {
+    // Stops immediately at the FIRST Err without parsing remaining tokens!
+    tokens.iter().map(|s| s.parse::<i32>()).collect()
+}
+```
+
+---
+
+## Internal Working: Loop Fusion & Zero Allocation
+
+How does a 5-stage chain like `.filter(...).map(...).take(2).sum()` achieve C-speed performance?
+
+1. **Nested Struct Wrapping:**
+   Each adapter simply wraps the previous iterator struct in a tiny stack wrapper (`Take<FilterMap<Filter<Map<slice::Iter>>>>`) containing the captured closure! No `Vec` or `Box` is allocated between stages.
+2. **Pull-Driven Inlining:**
+   When `.collect()` or `.sum()` calls `.next()` on the outer `Take` struct, `rustc` monomorphizes and LLVM inlines every nested `.next()` call together into **one single loop body** per item:
+   - Check index limit (`take`)
+   - Trim & check prefix (`filter`)
+   - Parse integer (`filter_map`)
+   - Push straight into destination `Vec` (pre-sized via `size_hint` when known!).
+3. **Why Rust Beats Manual Loops:**
+   In practice, functional adapter pipelines match or **beat** hand-written index loops because slice/range iterators eliminate redundant bounds checks automatically.
+
+---
+
+## Visual Explanation: Fused Zero-Allocation Pipeline
+
+Compare a multi-stage allocating pipeline against Rust's lazy fused pull-based iterator chain:
+
+<TraitAndGenericDiagram kind="iterator-pipeline" />
+
+---
+
+## Common Mistakes
+
+### 1. Collecting Repeatedly Between Adapter Stages
+
+```rust
+// Wasteful: allocates a throwaway intermediate Vec!
+let filtered: Vec<_> = nums.iter().filter(|&&x| x > 0).collect();
+let doubled: Vec<_> = filtered.into_iter().map(|&x| x * 2).collect();
+```
+
+**Fix:** Chain `.filter(...).map(...).collect()` directly with a single `.collect()` at the very end!
+
+### 2. Forgetting `.copied()` or `.cloned()` When Collecting From `.iter()`
+
+`nums.iter()` yields `&i32`. Writing `.filter(...).collect::<Vec<i32>>()` fails (`E0277`) because the items are `&i32`, not `i32`! Insert `.copied()` (for `Copy` types like numbers) or `.cloned()` (for `Clone` types) before `.collect()`.
+
+---
+
+## Practical Applications
+
+- **Text & log processing:** `.lines().enumerate().filter(...).flat_map(...)` streams multi-gigabyte files in constant O(line length) memory.
+- **Splitting errors cleanly (`partition`):** Partitioning `Result` iterators via `.partition(Result::is_ok)` lets batch jobs collect all valid records while logging every invalid row.
+
+---
+
+## Exercises
+
+1. Given `words = ["hello world", "rust lab"]`, use `.flat_map(|s| s.split_whitespace())` and `.collect::<Vec<&str>>()` to produce `["hello", "world", "rust", "lab"]`.
+2. Rewrite `parse_all` using `.iter().map(|s| s.parse::<i32>()).collect::<Result<Vec<i32>, _>>()` and verify `"10", "oops", "20"` fails early at `"oops"`.
+
+<KnowledgeCheck
+  question="In `(1..=1_000_000).map(|x| x * 2).filter(|x| x % 3 == 0).take(5).collect::<Vec<_>>()`, approximately how many elements get processed?"
+  options={[
+    "All 1,000,000 elements are multiplied first, then filtered, then truncated to 5",
+    "Only the first ~8 elements (1..=8), stopping immediately once `.take(5)` sees its 5th matching item—with zero intermediate allocations",
+    "All 1,000,000 elements, because `.collect()` forces full evaluation",
+    "None, unless `.into_iter()` is called explicitly"
+  ]}
+  answer={1}
+  explanation="Because Rust iterator adapters pull lazily one item at a time from the consumer backward, `.take(5)` stops pulling from `.filter()` and `.map()` the instant 5 valid items have been produced!"
+  conceptLink="/docs/advanced-rust/box"
+  conceptLabel="Next: Smart Pointers — Box<T>"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "Adapters (`map`, `filter`, `filter_map`, `flat_map`, `zip`, `take`) build lazy pipelines with zero intermediate heap allocations.",
+    "Consumers (`collect`, `sum`, `fold`, `find`, `any`) pull values on demand and stop early on short-circuiting operations like `take` or `find`.",
+    "`.collect::<Result<Vec<_>, _>>()` cleanly inverts fallible iterator items and stops at the first `Err`.",
+    "Use `.copied()` or `.cloned()` to convert borrowed iterator items (`&T`) into owned `Vec<T>` when collecting."
+  ]}
+/>
+
+**Next:** [Smart Pointers: `Box<T>`](/docs/advanced-rust/box) · [`Rc<T>`](/docs/advanced-rust/rc) · **Reference:** [std::iter::Iterator](https://doc.rust-lang.org/std/iter/trait.Iterator.html)

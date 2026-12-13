@@ -1,32 +1,173 @@
-# Trait Objects
+# Trait Objects (`dyn Trait`)
 
-When you need a heterogeneous collection of different types sharing a trait, use `dyn Trait` (dynamic dispatch).
+Monomorphization (`<T: Draw>` or `impl Draw`) makes code fast, but every type in a `Vec<T>` must have the **exact same concrete size and type**. What if you are building a GUI window containing a mixed list of `Button`, `TextField`, `Checkbox`, and user plugins loaded dynamically at runtime?
+
+That is where **trait objects (`dyn Trait`)** give Rust true **runtime polymorphism (dynamic dispatch)**.
+
+## Introduction: Static vs. Dynamic Dispatch
+
+A **trait object** (`&dyn Draw`, `&mut dyn Draw`, `Box<dyn Draw>`, `Arc<dyn Draw>`) erases the concrete underlying type behind a fat pointer, allowing completely different structs to sit inside one homogeneous container or return value—at the small cost of an indirect method lookup via a **vtable** (virtual method table) and usually a pointer indirection.
+
+Prerequisites before continuing:
+- [Traits](/docs/generics-traits/traits)
+- [Returning Trait Types](/docs/generics-traits/returning-traits)
+
+---
+
+## Conceptual Explanation
+
+### Heterogeneous Collections With `Vec<Box<dyn Trait>>`
 
 ```rust
-trait Draw {
-    fn draw(&self) -> &'static str;
+// Rust 2021
+trait Widget {
+    fn render(&self) -> String;
 }
 
-struct Button;
-struct Label;
-impl Draw for Button { fn draw(&self) -> &'static str { "[Button]" } }
-impl Draw for Label { fn draw(&self) -> &'static str { "Label" } }
+struct Button {
+    label: String,
+}
+
+struct Slider {
+    percent: u8,
+}
+
+impl Widget for Button {
+    fn render(&self) -> String {
+        format!("[ {} ]", self.label)
+    }
+}
+
+impl Widget for Slider {
+    fn render(&self) -> String {
+        format!("|---{}%---|", self.percent)
+    }
+}
+
+fn draw_screen(widgets: &[Box<dyn Widget>]) {
+    for widget in widgets {
+        // Dispatches to either Button::render or Slider::render at runtime!
+        println!("{}", widget.render());
+    }
+}
 
 fn main() {
-    let ui: Vec<Box<dyn Draw>> = vec![Box::new(Button), Box::new(Label)];
-    for item in ui {
-        println!("{}", item.draw());
-    }
+    let screen: Vec<Box<dyn Widget>> = vec![
+        Box::new(Button { label: "Compile".into() }),
+        Box::new(Slider { percent: 75 }),
+    ];
+    draw_screen(&screen);
 }
 ```
 
 ### Expected Output
 
 ```text
-[Button]
-Label
+[ Compile ]
+|---75%---|
 ```
 
-## Internal Working
+*(Note: Why can't you create a `Vec<dyn Widget>` directly without `Box` or `&`? Because `Button` and `Slider` have different byte sizes, so `dyn Widget` is **unsized (`!Sized`)** and must sit behind a pointer such as `&dyn Widget` or `Box<dyn Widget>`!)*
 
-`&dyn Draw` or `Box<dyn Draw>` is a fat pointer `(data_ptr, vtable_ptr)`, dispatching method calls through a vtable at runtime.
+---
+
+## Internal Working: Fat Pointers and Vtables
+
+Look inside `&dyn Widget` or `Box<dyn Widget>` in memory:
+
+1. **Two-Word Fat Pointer (`16` bytes on 64-bit targets):**
+   - **Word 1 (`data_ptr`):** Points to the concrete struct instance (`Button` or `Slider`) on the stack or heap.
+   - **Word 2 (`vtable_ptr`):** Points to a static read-only table generated once per `(ConcreteType, Trait)` pair containing:
+     - Concrete type's `drop_in_place` function pointer
+     - `size` and `align` of the concrete type
+     - Function pointers for every method in `Widget` (`Button::render` vs `Slider::render`)
+2. **Runtime Cost:**
+   Calling `widget.render()` loads `vtable_ptr`, jumps indirectly to the stored function pointer, and passes `data_ptr` as `&self`. That costs one pointer dereference and disables cross-vtable inlining unless LLVM devirtualizes a predictable branch.
+3. **Dyn Compatibility (formerly "Object Safety"):**
+   Not every trait can be turned into `dyn Trait`! A trait is **dyn-compatible** only if every method satisfies key rules—most notably:
+   - Methods do **not** return `Self` (because callers wouldn't know how many bytes to allocate for an unknown concrete `Self`!).
+   - Methods do **not** introduce generic type parameters `<T>` (because the finite vtable cannot pre-generate an entry for infinite caller `T` types!).
+   *(For instance, `Clone` returns `Self`, so `Box<dyn Clone>` fails with `E0038`!)*
+
+---
+
+## Visual Explanation: Fat Pointer + Vtable Layout
+
+Compare static monomorphized dispatch against a `dyn Trait` `(data_ptr, vtable_ptr)` fat pointer in RAM:
+
+<TraitAndGenericDiagram kind="trait-object-vtable" />
+
+---
+
+## `enum` Dispatch vs `dyn Trait`: When to Use Which?
+
+<CodeComparison
+  leftTitle="Closed Set of Known Types: Use an Enum"
+  leftStatus="ok"
+  leftCode={`enum Node {
+    Button(String),
+    Slider(u8),
+}
+// Zero heap allocation per element, exhaustive \`match\`, fully inlineable!`}
+  rightTitle="Open / Extensible Set of Types: Use dyn Trait"
+  rightStatus="ok"
+  rightCode={`// Third-party plugins can implement \`Widget\` in external crates
+// without touching \`draw_screen\`!
+let list: Vec<Box<dyn Widget>> = ...;`}
+  caption="Prefer `enum` when all variants are known inside your crate; choose `dyn Trait` for plugin/extensible interfaces."
+/>
+
+---
+
+## Common Mistakes
+
+### 1. Trying to Make a Trait With `fn clone(&self) -> Self` Into `dyn` (`E0038`)
+
+`fn duplicate(&self) -> Self` prevents `dyn MyTrait` (`E0038: the trait cannot be made into an object`). Fix either by returning `Box<dyn MyTrait>` instead of `Self`, or adding `where Self: Sized` on that method so `dyn` skips it while concrete types keep it!
+
+### 2. Ignoring Unnecessary Binary Bloat vs Dynamic Dispatch
+
+Notice the converse too: in huge `std::io::Read` or HTTP router middleware stacks, writing every helper generically `<R: Read>` monomorphizes 20 copies; accepting `&mut dyn Read` shrinks binary size dramatically with negligible overhead compared to syscalls!
+
+---
+
+## Practical Applications
+
+- **Error erasure:** `Box<dyn std::error::Error + Send + Sync>` lets binaries hold completely unrelated error types from JSON, DB, and network layers cleanly.
+- **Dependency injection & testing:** Passing `Arc<dyn Clock>` or `&dyn Storage` lets unit tests swap an in-memory mock for a real database cleanly.
+
+---
+
+## Exercises
+
+1. Add a `Checkbox { checked: bool }` struct implementing `Widget` and verify `draw_screen` renders it with zero changes to `draw_screen`!
+2. Inspect `std::mem::size_of::<Box<Button>>()` (8 bytes) vs `std::mem::size_of::<Box<dyn Widget>>()` (16 bytes) and explain why `Box<dyn Widget>` is twice as wide.
+
+<KnowledgeCheck
+  question="Why does `std::mem::size_of::<&dyn Draw>()` equal two pointer widths (16 bytes on 64-bit systems)?"
+  options={[
+    "Because trait objects store two copies of the concrete struct",
+    "Because `&dyn Draw` is a fat pointer holding both a `data` pointer to the instance and a `vtable` pointer to that concrete type's method/drop table",
+    "Because every trait object allocates a hidden `String` name on the stack",
+    "Because Rust pointers are always 128 bits"
+  ]}
+  answer={1}
+  explanation="Unlike normal references (`&Button`, 8 bytes), `&dyn Draw` pairs the `data_ptr` with a `vtable_ptr` so runtime calls know which `draw()` implementation and destructor to invoke."
+  conceptLink="/docs/generics-traits/associated-types"
+  conceptLabel="Next: Associated Types"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "`dyn Trait` enables heterogeneous collections (`Vec<Box<dyn Trait>>`) and extensible plugin boundaries via runtime vtable dispatch.",
+    "`&dyn Trait` and `Box<dyn Trait>` are 2-word fat pointers `(data_ptr, vtable_ptr)` because `dyn Trait` is `!Sized`.",
+    "A trait must be dyn-compatible (no `-> Self` return or generic methods unless gated with `where Self: Sized`) to be used as `dyn Trait`.",
+    "Prefer `impl Trait` / generics for hot loops, `enum` for closed variants, and `dyn Trait` for open polymorphism or binary size savings."
+  ]}
+/>
+
+**Next:** [Associated Types](/docs/generics-traits/associated-types) · [`Box<T>`](/docs/advanced-rust/box) · **Reference:** [The Rust Book Ch. 17.2](https://doc.rust-lang.org/book/ch17-02-trait-objects.html)

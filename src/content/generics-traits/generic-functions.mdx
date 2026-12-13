@@ -1,8 +1,27 @@
 # Generic Functions
 
-Generic functions operate over any type `T` satisfying required trait bounds.
+Suppose you write `largest_i32(list: &[i32]) -> Option<&i32>` and `largest_char(list: &[char]) -> Option<&char>`. Their bodies are character-for-character identical—only the element type changes.
+
+**Generic functions** factor algorithms cleanly into a single function parameterized over `<T>`, while requiring explicit **trait bounds** for every operation the body performs on `T`.
+
+## Introduction: Why Unconstrained `T` Cannot Do Anything
+
+Inside `fn inspect<T>(x: T)`, Rust assumes **nothing** about `T` except that it can be moved or dropped. You cannot print `{x}`, compare `x > y`, or add `x + y` unless you declare a **trait bound** (like `T: PartialOrd`) proving every caller's concrete type supports that operation!
+
+Unlike C++ templates—which wait until instantiation to fail deep inside unreadable template errors—Rust **type-checks generic functions once upfront** against their declared trait bounds.
+
+Prerequisites before continuing:
+- [Generic Data Types](/docs/generics-traits/generic-types)
+- [Functions](/docs/fundamentals/functions)
+
+---
+
+## Conceptual Explanation
+
+### Writing a Bounded Generic Function + Turbofish `::<T>`
 
 ```rust
+// Rust 2021
 fn largest<T: PartialOrd>(items: &[T]) -> Option<&T> {
     let mut best = items.first()?;
     for item in items.iter().skip(1) {
@@ -13,17 +32,118 @@ fn largest<T: PartialOrd>(items: &[T]) -> Option<&T> {
     Some(best)
 }
 
+fn make_default_pair<T: Default, U: Default>() -> (T, U) {
+    (T::default(), U::default())
+}
+
 fn main() {
-    println!("max = {:?}", largest(&[4, 19, 7, 12]));
+    let nums = [14, 92, 7, 55];
+    let letters = ['f', 'e', 'r', 'r', 'i', 's'];
+
+    // Type parameter `T` inferred automatically from arguments:
+    println!("max num = {:?}", largest(&nums));
+    println!("max char = {:?}", largest(&letters));
+
+    // When type inference needs help, use turbofish `::<TypeA, TypeB>` syntax:
+    let defaults = make_default_pair::<u32, String>();
+    println!("defaults = {defaults:?}");
 }
 ```
 
 ### Expected Output
 
 ```text
-max = Some(19)
+max num = Some(92)
+max char = Some('s')
+defaults = (0, "")
 ```
 
-## Key Takeaways
+Notice also why `largest` returned `Option<&T>` instead of `T`:
+1. Slices might be empty (`items.first()?` safely handles empty input).
+2. Returning `&T` avoids requiring `T: Copy` or `T: Clone`, so `largest` immediately works on `&[String]` with zero string cloning!
 
-- Place trait bounds like `T: PartialOrd` so the compiler knows which operations `T` supports.
+---
+
+## Internal Working: Early Type-Checking & Monomorphization
+
+1. **Definition-Site Verification:**
+   When `rustc` compiles `largest<T: PartialOrd>`, it validates **before seeing any callers** that `item > best` only calls `PartialOrd::gt`. If the body tried `println!("{item}")` without `T: Display`, compilation fails immediately at the function definition—even if nobody calls `largest` yet!
+2. **Call-Site Monomorphization:**
+   When `main()` calls `largest(&nums)` and `largest(&letters)`, the compiler generates `largest::<i32>` and `largest::<char>` inlineable native functions, optimizing `i32 > i32` to a single CPU comparison instruction!
+3. **Turbofish (`::<T>`):**
+   In expressions like `"42".parse::<i32>()`, the `::<>` syntax unambiguously supplies generic arguments when arguments alone don't determine the return type (`T` appears only in return position).
+
+---
+
+## Visual Explanation: Generic Functions & Turbofish Dispatch
+
+See how a single generic function specializes per concrete type parameter via monomorphization:
+
+<TraitAndGenericDiagram kind="monomorphization" />
+
+---
+
+## Common Mistakes
+
+### 1. Missing Trait Bound on `T` (`E0369` / `E0277`)
+
+<CodeComparison
+  leftTitle="Error: Using > Without PartialOrd Bound"
+  leftStatus="error"
+  leftCode={`fn max_two<T>(a: T, b: T) -> T {
+    if a > b { a } else { b } // E0369: binary operation \`>\` cannot be applied to \`T\`
+}`}
+  rightTitle="Fixed: Constrain T: PartialOrd"
+  rightStatus="ok"
+  rightCode={`fn max_two<T: PartialOrd>(a: T, b: T) -> T {
+    if a > b { a } else { b }
+}`}
+  caption="Every operator (`>`, `+`, `==`, `{}`) requires its corresponding trait bound on `T`."
+/>
+
+### 2. Requiring `T: Copy` Unnecessarily
+
+Requiring `T: Copy` in `largest<T: PartialOrd + Copy>(items: &[T]) -> T` blocks callers from passing `&[String]` or `&[Vec<u8>]`. Returning `Option<&T>` keeps the function zero-copy and universally usable!
+
+---
+
+## Practical Applications
+
+- **Generic sorting & searching:** `slice::binary_search_by_key`, `Iterator::max_by`, and JSON parsers work across arbitrary user structs purely via generic functions.
+- **Ambiguity resolution with turbofish:** `.collect::<Vec<_>>()` lets `collect` infer the element type `_` while specifying only the outer container `Vec`.
+
+---
+
+## Exercises
+
+1. Write `fn contains_pair<T: PartialEq>(slice: &[T], target: &T) -> Option<usize>` that returns the first index where `item == target`.
+2. Call `"2026".parse()` first assigning to an explicit type annotation `let year: u16 = ...`, then rewrite using turbofish `.parse::<u16>()`.
+
+<KnowledgeCheck
+  question={"When does `rustc` report an error if a generic function `fn show<T>(x: T)` calls `println!(\"{x}\")` without a `Display` bound?"}
+  options={[
+    "Only at runtime when a non-Display type is passed",
+    "Only if `show` is actually called somewhere in `main()`",
+    "Immediately when checking the definition of `show`, even if nothing calls it yet",
+    "Never — `println!` works on every type automatically"
+  ]}
+  answer={2}
+  explanation="Unlike C++ templates, Rust type-checks generic function bodies directly against their declared bounds at definition time, preventing hidden errors in unused generic code."
+  conceptLink="/docs/generics-traits/traits"
+  conceptLabel="Next: Traits"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "Generic functions declare type parameters in `<T>` and verify operations upfront against trait bounds.",
+    "Return references (`Option<&T>`) rather than forcing `T: Copy` when borrowing suffices.",
+    "Use turbofish (`func::<Type>()`) when return types cannot be inferred from arguments alone.",
+    "Monomorphization compiles each concrete instantiation down to specialized native code."
+  ]}
+/>
+
+**Next:** [Traits](/docs/generics-traits/traits) · [Trait Bounds](/docs/generics-traits/trait-bounds) · **Reference:** [The Rust Book Ch. 10.1](https://doc.rust-lang.org/book/ch10-01-syntax.html)

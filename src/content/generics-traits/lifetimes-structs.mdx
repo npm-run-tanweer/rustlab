@@ -1,26 +1,175 @@
 # Lifetimes in Structs
 
-When a struct stores a reference rather than owning data, it must declare a lifetime parameter.
+Structs normally **own** their fields (`name: String`, `bytes: Vec<u8>`). Occasionally, especially in parsers, tokenizers, and hot data-processing paths, copying strings into brand-new heap `String`s is unnecessary overhead when you already have the original input buffer sitting in memory.
+
+In those cases, a struct can **borrow** `&str` or `&[u8]` directly—provided you annotate its **lifetime parameter** so the compiler guarantees the struct never outlives the source buffer.
+
+## Introduction: Non-Owning Struct Fields
+
+Whenever a struct stores a reference (`&T` or `&mut T`), Rust requires declaring a lifetime parameter in `<'a>` on the struct definition:
 
 ```rust
 struct Excerpt<'a> {
     part: &'a str,
 }
+```
+
+Read this declaration as: *"An instance of `Excerpt<'a>` cannot outlive the reference stored in its `part` field."*
+
+Prerequisites before continuing:
+- [Lifetimes](/docs/ownership/lifetimes)
+- [Structs](/docs/data-structures/structs)
+
+---
+
+## Conceptual Explanation
+
+### Structs, Methods (`impl<'a>`), and Elision Rules
+
+```rust
+// Rust 2021
+#[derive(Debug)]
+struct LogEntry<'a> {
+    level: &'a str,
+    message: &'a str,
+}
+
+impl<'a> LogEntry<'a> {
+    fn parse(line: &'a str) -> Option<Self> {
+        let (level, message) = line.split_once(':')?;
+        Some(Self {
+            level: level.trim(),
+            message: message.trim(),
+        })
+    }
+
+    // Method Rule 3 elides lifetimes cleanly on `&self` returns:
+    fn level(&self) -> &str {
+        self.level
+    }
+
+    // Notice returning `&'a str` (the underlying buffer's lifetime!) lets callers
+    // keep `msg` even after dropping `&self` borrow on the struct wrapper!
+    fn into_message(self) -> &'a str {
+        self.message
+    }
+}
 
 fn main() {
-    let text = String::from("Call me Ferris. Some years ago...");
-    let first = text.split('.').next().unwrap();
-    let excerpt = Excerpt { part: first };
-    println!("Excerpt: {}", excerpt.part);
+    let raw_log = String::from("WARN: disk usage above 85%");
+    if let Some(entry) = LogEntry::parse(&raw_log) {
+        println!("[{}] {}", entry.level(), entry.message);
+        let msg = entry.into_message();
+        println!("extracted message = '{msg}'");
+    }
 }
 ```
 
 ### Expected Output
 
 ```text
-Excerpt: Call me Ferris
+[WARN] disk usage above 85%
+extracted message = 'disk usage above 85%'
 ```
 
-## Key Takeaways
+Look closely at the two return lifetimes on `LogEntry`:
+- `fn level(&self) -> &str` ties the returned `&str` to `&self` (the borrow of `entry`).
+- `fn into_message(self) -> &'a str` ties the returned `&str` to `'a` (`raw_log`), independent of `entry` itself!
 
-- An instance of `Excerpt<'a>` cannot outlive the string data it borrows.
+---
+
+## Internal Working: Drop Check & Struct Borrowing Invariants
+
+1. **Compiler Checks Two Constraints Everywhere `Excerpt<'a>` Appears:**
+   - Every reference stored inside `Excerpt<'a>` must live for at least `'a`.
+   - When `Excerpt<'a>` goes out of scope (especially if it implements a custom `Drop`!), `'a` may still need to remain valid during drop—otherwise `Drop::drop(&mut self)` could read a dangling field!
+2. **Multiple Lifetimes in One Struct (`struct Split<'a, 'b>`):**
+   If a struct borrows from **two independent buffers** (e.g., `config: &'a Config`, `request: &'b Request`), giving them separate `'a` and `'b` lifetimes prevents needlessly linking `config` and `request` to the shorter scope if only `'b` gets dropped early!
+3. **Self-Referential Structs Are Rejected in Safe Rust:**
+   A struct cannot store both an owned `String` and a `&str` field pointing into that *same* struct's `String`, because moving the struct in memory would invalidate the internal pointer! (This exact reason motivates `Pin<P>` in async Rust—see [Futures & Pin](/docs/concurrency/futures-pin).)
+
+---
+
+## Visual Explanation: Struct Borrow Tied to Owner Scope
+
+Inspect how `Excerpt<'a>` sits inside the lifetime window of `raw_log` so its borrowed `&'a str` slices stay 100% valid:
+
+<LifetimeTimeline variant="struct-ref" />
+
+---
+
+## Owned vs. Borrowed Struct Design Tradeoff
+
+<CodeComparison
+  leftTitle="Borrowed Struct<'a>: Zero Allocation"
+  leftStatus="ok"
+  leftCode={`struct Token<'a> {
+    lexeme: &'a str,
+    line: usize,
+}
+// Fast zero-copy parsing, but Token<'a> cannot outlive input!
+// Cannot easily send across threads without std::thread::scope.`}
+  rightTitle="Owned Struct: Lifetime-Free Storage"
+  rightStatus="ok"
+  rightCode={`struct Token {
+    lexeme: String, // or Arc<str> for cheap shared ownership!
+    line: usize,
+}
+// Allocates per token, but trivially satisfies 'static for threads & state.`}
+  caption="Start with owned fields (`String`) unless profiling shows allocation hotspots in short-lived parsers."
+/>
+
+---
+
+## Common Mistakes
+
+### 1. Putting References Inside Structs Too Soon
+
+Beginners often start with `struct User<'a> { name: &'a str }` and quickly run into lifetime viral spread across `HashMap`s, async tasks, and GUI state. **Rule of thumb:** Store owned values (`String`, `Vec`, `Arc<str>`) in long-lived domain models, and reserve `&'a str` structs for **short-lived, zero-copy views/parsers** over an existing buffer!
+
+### 2. Using a Single `'a` When Two Fields Have Independent Scopes (`E0597`)
+
+If `struct Context<'a> { cfg: &'a str, tmp: &'a str }` binds both to `'a`, putting a short-lived `&tmp` inside forces `cfg` borrows or derived slices to shrink unnecessarily to `tmp`'s scope. Split into `<'cfg, 'tmp>` when outputs only borrow one of them.
+
+---
+
+## Practical Applications
+
+- **Zero-copy JSON/TOML/HTTP parsers (`serde` `#[serde(borrow)]`):** Deserialize request structs borrowing slices directly out of the incoming socket byte array (`Request<'buf>`).
+- **Iterators (`std::slice::Iter<'a, T>`):** Every slice iterator struct holds `&'a [T]` or raw pointers bound to `'a` so you cannot mutate the vector while iterating over it!
+
+---
+
+## Exercises
+
+1. Build `struct CsvRow<'a> { columns: Vec<&'a str> }` with `CsvRow::parse(line: &'a str)` splitting on `,` and test it over a `Vec<String>` buffer.
+2. Intentionally try returning `CsvRow<'_>` after dropping the backing `String` inside a `{}` block and read `rustc`'s `E0597` protection message.
+
+<KnowledgeCheck
+  question="When `struct View<'a> { slice: &'a str }` implements `fn text(&self) -> &'a str`, why can a caller keep using the returned `&str` even after `view` itself is dropped (while the backing `String` stays alive)?"
+  options={[
+    "Because `&'a str` promotes automatically to `&'static str`",
+    "Because the return lifetime `'a` is tied to the backing buffer rather than the short borrow `&self` of the `View` struct",
+    "Because `self.text()` clones the string onto the heap",
+    "Because structs with `'a` ignore scope drops"
+  ]}
+  answer={1}
+  explanation="Annotating `-> &'a str` preserves the longer lifetime of the original buffer rather than shortening it to the lifetime of `&self` (the temporary `View` wrapper)."
+  conceptLink="/docs/generics-traits/advanced-lifetimes"
+  conceptLabel="Next: Advanced Lifetime Relationships"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "Any struct holding `&T` or `&mut T` must declare lifetime parameter(s) `<'a>` so instances cannot outlive their referent.",
+    "Distinguish `fn f(&self) -> &str` (tied to `self`) from `fn f(&self) -> &'a str` (tied to the original borrowed source `'a`).",
+    "Prefer owned fields (`String`, `Arc<str>`) for long-lived application models; use `<'a>` structs for short-lived zero-copy views/parsers.",
+    "Use distinct lifetimes (`<'a, 'b>`) when two borrowed fields have unrelated lifetimes."
+  ]}
+/>
+
+**Next:** [Advanced Lifetime Relationships](/docs/generics-traits/advanced-lifetimes) · [Closures](/docs/advanced-rust/closures) · **Reference:** [The Rust Book Ch. 10.3](https://doc.rust-lang.org/book/ch10-03-lifetime-syntax.html#lifetime-annotations-in-struct-definitions)

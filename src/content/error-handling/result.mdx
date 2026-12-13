@@ -1,19 +1,46 @@
-# Result and Recoverable Errors
+# `Result` and Recoverable Errors
 
-`Result<T, E>` models operations that can succeed with `Ok(T)` or fail with `Err(E)`.
+Files fail to open. Network timeouts happen. Config strings contain typos. None of these are software bugs—they are **expected failure modes** that your caller can handle, retry, log cleanly, or surface to a user.
 
-## Handling `Result`
+Rust does not use hidden exceptions that jump invisibly across call frames. Instead, fallible functions return an explicit enum: **`Result<T, E>`**.
+
+## Introduction: Errors as Values
 
 ```rust
-fn parse_port(raw: &str) -> Result<u16, std::num::ParseIntError> {
+pub enum Result<T, E> {
+    Ok(T),
+    Err(E),
+}
+```
+
+- `T` is the success value type wrapped in `Ok(T)`.
+- `E` is the error value type wrapped in `Err(E)`.
+
+Because `Result<T, E>` is a distinct type from `T`, the compiler **forces you to inspect whether the operation succeeded** before extracting `T`.
+
+Prerequisites before continuing:
+- [`panic!` and Unrecoverable Errors](/docs/error-handling/panic)
+- [Enums](/docs/data-structures/enums) & [Pattern Matching](/docs/data-structures/pattern-matching)
+
+---
+
+## Conceptual Explanation
+
+### Matching `Result<T, E>` Exhaustively
+
+```rust
+// Rust 2021
+use std::num::ParseIntError;
+
+fn parse_port(raw: &str) -> Result<u16, ParseIntError> {
     raw.trim().parse::<u16>()
 }
 
 fn main() {
-    for input in ["8080", "abc"] {
+    for input in [" 8080 ", "99999", "abc"] {
         match parse_port(input) {
-            Ok(port) => println!("Listening on :{port}"),
-            Err(err) => println!("Invalid port '{input}': {err}"),
+            Ok(port) => println!("'{input}' -> port {port}"),
+            Err(err) => println!("'{input}' -> failed: {err}"),
         }
     }
 }
@@ -22,14 +49,123 @@ fn main() {
 ### Expected Output
 
 ```text
-Listening on :8080
-Invalid port 'abc': invalid digit found in string
+' 8080 ' -> port 8080
+'99999' -> failed: number too large to fit in target type
+'abc' -> failed: invalid digit found in string
 ```
 
-## Internal Working
+### Matching Specific Error Kinds (Recovering Differently Per Cause)
 
-`Result` is marked `#[must_use]`, so the compiler warns if you call a fallible function and ignore its return value.
+Standard I/O errors carry `std::io::ErrorKind`, allowing fine-grained recovery instead of treating every error identically:
 
-## Key Takeaways
+```rust
+// Rust 2021
+use std::io::ErrorKind;
 
-- `Result<T, E>` makes error paths explicit in function signatures.
+fn describe_io_error(kind: ErrorKind) -> &'static str {
+    match kind {
+        ErrorKind::NotFound => "file missing — create default config",
+        ErrorKind::PermissionDenied => "permission denied — check ACLs",
+        _ => "unexpected I/O failure",
+    }
+}
+```
+
+### Essential `Result<T, E>` Combinators
+
+| Method | On `Ok(v)` | On `Err(e)` |
+|---|---|---|
+| `.is_ok()` / `.is_err()` | `true` / `false` | `false` / `true` |
+| `.unwrap_or(fallback)` | Returns `v` | Returns `fallback` |
+| `.unwrap_or_else(\|e\| ...)` | Returns `v` | Computes recovery value from `e` |
+| `.map(f)` | Transforms `Ok(f(v))` | Passes `Err(e)` untouched |
+| `.map_err(g)` | Passes `Ok(v)` untouched | Transforms `Err(g(e))` |
+| `.and_then(f)` | Chains another `Result`-returning operation | Short-circuits with `Err(e)` |
+| `.ok()` | Converts to `Some(v)` (`Option<T>`) | Discards `e` and returns `None` |
+
+---
+
+## Internal Working: `#[must_use]`, Zero Allocation, and Return Cost
+
+1. **`#[must_use]` Attribute:**
+   `Result` is tagged `#[must_use]`. Calling `fs::write("log.txt", bytes);` without binding, matching, or propagating triggers compiler warning `unused Result that must be used`—making silently ignored failures visible immediately during builds.
+2. **Zero Heap Exception Infrastructure:**
+   Unlike C++/`try-catch` stack unwinding tables, returning `Result<T, E>` uses **ordinary tagged-union return values** in registers or on the stack. Happy-path returns execute with predictable branch instructions and **zero heap allocation**.
+3. **Inline Size Caution:**
+   Since `enum Result<T, E>` is sized to `max(size_of::<T>(), size_of::<E>()) + tag`, keeping `E` small (or boxing huge error types with `Box<BigError>`) keeps stack frames tight.
+
+---
+
+## Visual Explanation: Explicit `Ok(T)` vs `Err(E)` Branching
+
+Compare the explicit value-based branching model of `Result<T, E>` (and `Option<T>`) with control-flow guarantees enforced before accessing `T`:
+
+<ControlFlowDiagram kind="result-option" />
+
+---
+
+## Common Mistakes
+
+### 1. Silently Dropping `Result` With `let _ = ...;`
+
+Writing `let _ = file.flush();` silences the `#[must_use]` warning without actually handling disk-full errors. Log the error or propagate it with `?` unless ignoring failure is intentionally documented.
+
+### 2. Using `.unwrap()` vs `.expect()` Carelessly
+
+<CodeComparison
+  leftTitle="Opaque Crash on Failure"
+  leftStatus="error"
+  leftCode={`// If missing, crashes with generic message:
+// called \`Result::unwrap()\` on an \`Err\` value
+let port: u16 = std::env::var("PORT").unwrap().parse().unwrap();`}
+  rightTitle="Recoverable Fallback With Explicit Context"
+  rightStatus="ok"
+  rightCode={`let port: u16 = std::env::var("PORT")
+    .ok()
+    .and_then(|s| s.parse().ok())
+    .unwrap_or(8080);`}
+  caption="Falling back gracefully (or returning `Result` with `?`) keeps processes resilient."
+/>
+
+---
+
+## Practical Applications
+
+- **Fallible parsing, network calls, DB queries:** Signatures instantly document failure contracts (`fn connect() -> Result<Conn, NetError>`) without reading implementation source or hunting undocumented thrown exceptions.
+- **Retrying transient vs aborting permanent failures:** Matching `ErrorKind::TimedOut` lets callers retry with backoff while failing fast on `ErrorKind::InvalidInput`.
+
+---
+
+## Exercises
+
+1. Write `fn safe_divide(a: f64, b: f64) -> Result<f64, &'static str>` that rejects `b == 0.0` or `!b.is_finite()`, and format both `Ok` and `Err` cleanly in `main`.
+2. Chain `.map(|x| x * 2)` and `.map_err(|e| format!("bad int: {e}"))` on `"42".parse::<i32>()` and `"zz".parse::<i32>()`.
+
+<KnowledgeCheck
+  question={"Why does Rust emit a compiler warning if you call a `Result`-returning function like `writeln!(&mut buf, \"hi\");` without handling its return value?"}
+  options={[
+    "Because `writeln!` allocates heap memory that leaks unless matched",
+    "Because `Result` is annotated with `#[must_use]`, reminding callers not to silently ignore failures",
+    "Because every function call in Rust must assign to a `let` binding",
+    "Because `writeln!` returns a raw pointer"
+  ]}
+  answer={1}
+  explanation="`Result<T, E>` carries `#[must_use]`. Ignoring a `Result` value produces a compiler warning so failed writes or I/O errors are never dropped silently."
+  conceptLink="/docs/error-handling/propagating"
+  conceptLabel="Next: Propagating Errors"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "`Result<T, E>` represents recoverable outcomes as `Ok(T)` or `Err(E)` values rather than hidden exceptions.",
+    "`#[must_use]` warns whenever a `Result` is discarded silently.",
+    "Use combinators (`.map`, `.map_err`, `.and_then`, `.unwrap_or_else`) or `match` to handle errors cleanly.",
+    "Keep error variants reasonably small so returning `Result` stays stack-efficient."
+  ]}
+/>
+
+**Next:** [Propagating Errors](/docs/error-handling/propagating) · [The `?` Operator](/docs/error-handling/question-mark) · **Reference:** [The Rust Book Ch. 9.2](https://doc.rust-lang.org/book/ch09-02-recoverable-errors-with-result.html)

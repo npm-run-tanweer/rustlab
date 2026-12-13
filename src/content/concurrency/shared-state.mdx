@@ -1,24 +1,152 @@
-# Shared State
+# Shared-State Concurrency
 
-Threads can safely share mutable state when access is synchronized with `Mutex<T>` or `RwLock<T>`.
+Message passing works wonderfully for independent pipelines, yet sometimes multiple threads genuinely need direct access to the **same shared data structure**—an in-memory routing table, configuration registry, metrics histogram, or shared job queue.
+
+Rust provides safe **shared-state concurrency** by tying runtime locks (`Mutex<T>`, `RwLock<T>`) directly to the **compile-time ownership and borrowing model**.
+
+## Introduction: Runtime Borrowing Across Threads
+
+Look at how Rust's concurrency locks mirror the single-threaded borrow checker:
+- **`Mutex<T>`** (*Mutual Exclusion*): Only **1 thread** holds access at any moment (exclusive `&mut T` / `&T`).
+- **`RwLock<T>`** (*Reader-Writer Lock*): Mirrors Borrowing Rule 1 at runtime—**either** any number of concurrent shared readers (`.read()`) **or** one exclusive writer (`.write()`), never both at once!
+
+Unlike C pthreads where locks live outside the struct they protect, **`Mutex<T>` and `RwLock<T>` wrap and own `T` inside themselves**, making unguarded reads impossible to write in safe Rust.
+
+Prerequisites before continuing:
+- [`Mutex<T>`](/docs/advanced-rust/mutex)
+- [Message Passing](/docs/concurrency/message-passing)
+
+---
+
+## Conceptual Explanation
+
+### Read-Mostly Shared State With `RwLock<T>`
+
+When 95% of threads only *read* a lookup table and occasional updates refresh it, `RwLock<T>` lets readers execute in parallel instead of queuing behind a single `Mutex`:
 
 ```rust
-use std::sync::RwLock;
+// Rust 2021
+use std::collections::HashMap;
+use std::sync::{Arc, RwLock};
+use std::thread;
 
 fn main() {
-    let lock = RwLock::new(100);
-    let r1 = lock.read().unwrap();
-    let r2 = lock.read().unwrap();
-    println!("Concurrent readers: {r1}, {r2}");
+    let routes = Arc::new(RwLock::new(HashMap::from([
+        ("/health", 200_u16),
+        ("/login", 200_u16),
+    ])));
+
+    // Spawn 2 concurrent readers using `.read()`
+    let r_a = Arc::clone(&routes);
+    let r_b = Arc::clone(&routes);
+
+    let t1 = thread::spawn(move || {
+        let map = r_a.read().expect("rwlock poisoned");
+        println!("reader 1 -> /health = {:?}", map.get("/health"));
+    });
+
+    let t2 = thread::spawn(move || {
+        let map = r_b.read().expect("rwlock poisoned");
+        println!("reader 2 -> /login  = {:?}", map.get("/login"));
+    });
+
+    t1.join().unwrap();
+    t2.join().unwrap();
+
+    // Acquire exclusive write lock to insert a new route
+    {
+        let mut map = routes.write().expect("rwlock poisoned");
+        map.insert("/metrics", 200);
+    } // write guard drops and releases lock immediately here!
+
+    println!("final route count = {}", routes.read().unwrap().len());
 }
 ```
 
-### Expected Output
+### Expected Output (Reader Order May Vary)
 
 ```text
-Concurrent readers: 100, 100
+reader 1 -> /health = Some(200)
+reader 2 -> /login  = Some(200)
+final route count = 3
 ```
 
-## Key Takeaways
+---
 
-- `RwLock<T>` mirrors the borrow checker at runtime: multiple readers OR one exclusive writer.
+## Internal Working: Contention, Deadlocks, and Writer Starvation
+
+1. **`RwLock` Tradeoffs vs `Mutex`:**
+   - `RwLock::read()` still atomically updates a shared reader count on every read! When critical sections are tiny (e.g., copying an `i32` or incrementing a field), **`Mutex` (or `parking_lot::Mutex` / Atomics) is often faster** than `RwLock` due to lower atomic bookkeeping overhead!
+   - Under heavy continuous read traffic, some OS `RwLock` implementations can suffer **writer starvation** (writers waiting indefinitely if new readers keep arriving). Reserve `RwLock` for genuinely coarse or read-heavy locks where readers do meaningful work under the guard.
+2. **Classic Lock-Ordering Deadlock:**
+   Suppose Thread 1 locks `A` then tries to lock `B`, while Thread 2 locks `B` then tries to lock `A`. Neither can ever release its first lock—hanging both threads permanently!
+
+---
+
+## Visual Explanation: Lock Ordering Deadlock vs Safe Discipline
+
+Inspect how conflicting lock acquisition orders freeze two threads permanently, and how consistent ordering prevents deadlock:
+
+<ConcurrencyDiagram kind="deadlock" />
+
+---
+
+## Common Mistakes
+
+### 1. Trying to Upgrade a `.read()` Guard Into a `.write()` Guard on the Same Thread!
+
+```rust
+let lock = RwLock::new(10);
+let read_guard = lock.read().unwrap();
+// DEADLOCK! Current thread holds `read_guard` while waiting for ALL readers (including itself!) to finish!
+let write_guard = lock.write().unwrap();
+```
+
+**Fix:** Always drop `read_guard` explicitly (`drop(read_guard);`) before requesting `lock.write()`, and re-verify your condition afterward (because another writer might have changed `T` between dropping the read lock and acquiring the write lock!).
+
+### 2. Acquiring Multiple Locks in Inconsistent Order
+
+If two functions ever lock `Account A` and `Account B`, sort their IDs (or pointers) so **every thread always locks the lower ID first**, eliminating circular deadlocks mathematically.
+
+---
+
+## Practical Applications
+
+- **Routing tables, feature flags, TLS certs (`Arc<RwLock<Config>>`):** Background config watcher periodically acquires `.write()` to swap a new map while HTTP workers share `.read()` with parallel throughput.
+- **Lock-free alternatives for hot paths:** Look into `arc-swap` (zero-lock atomic pointer swaps for read-mostly configs) or `dashmap` (sharded `RwLock` map reducing contention).
+
+---
+
+## Exercises
+
+1. Write a deadlocking example (on paper or with `.try_write()` so it doesn't hang!) demonstrating why calling `lock.write()` while holding `lock.read()` on the same thread returns `TryLockError::WouldBlock`.
+2. Benchmark mentally (or using `std::time::Instant`) why acquiring two locks ordered by `(min(id1, id2), max(id1, id2))` prevents deadlock in a concurrent `transfer(from, to, amount)` function.
+
+<KnowledgeCheck
+  question="What happens if Thread 1 holds `let r = rwlock.read().unwrap();` and immediately calls `rwlock.write().unwrap();` on the same thread without dropping `r` first?"
+  options={[
+    "The compiler automatically rejects it as E0502",
+    "`RwLock` automatically upgrades `r` to a write guard",
+    "The thread deadlocks (blocks forever waiting on itself to release the active read lock)",
+    "The OS terminates the process with a panic"
+  ]}
+  answer={2}
+  explanation="`RwLock::write` waits for all active read guards to drop before granting exclusive access. Because `r` is still alive in the same thread's frame, the thread waits forever for itself! Always drop the read guard (or use `try_write`) first."
+  conceptLink="/docs/concurrency/mutex-arc"
+  conceptLabel="Next: Arc<Mutex<T>> Patterns"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "`RwLock<T>` enforces Aliasing XOR Mutability across threads: parallel `.read()` guards OR one exclusive `.write()` guard.",
+    "Prefer `Mutex<T>` for fast/frequent critical sections; reserve `RwLock<T>` for genuinely read-heavy workloads.",
+    "Never call `.write()` on a thread still holding `.read()` on the same `RwLock`—it deadlocks.",
+    "Always lock multiple locks in a consistent global order (e.g., sorted by resource ID) to prevent deadlocks."
+  ]}
+/>
+
+**Next:** [`Arc<Mutex<T>>` Patterns](/docs/concurrency/mutex-arc) · [`Send` and `Sync`](/docs/concurrency/send-sync) · **Reference:** [std::sync::RwLock](https://doc.rust-lang.org/std/sync/struct.RwLock.html)

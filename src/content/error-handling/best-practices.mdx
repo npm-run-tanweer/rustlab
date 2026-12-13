@@ -1,30 +1,167 @@
 # Error Handling Best Practices
 
-Consistent error handling separates resilient Rust services from fragile scripts.
+Knowing `panic!`, `Option`, `Result`, `?`, and custom error enums gives you the mechanics. Designing software that stays maintainable at scale requires choosing **which tool fits which layer** of your codebase.
 
-## Guidelines
+## Introduction: The Core Decision Framework
 
-1. **Libraries**: Return concrete custom error enums so callers can inspect failure reasons.
-2. **Applications / CLIs**: Use contextual wrappers (like `anyhow::Context`) to explain *which* file or step failed.
-3. **Never silently ignore `Result`**: Log, propagate with `?`, or recover explicitly.
-4. **Use `.expect("reason")` only when an invariant is guaranteed by prior logic**.
+Whenever an operation might fail, ask two questions:
+1. **Is this a programmer bug / impossible invariant, or a runtime expectation?**
+   - Impossible invariant (e.g., internal index math already bounds-checked) → `panic!` / `assert!` / `.expect("invariant reason")`.
+   - Expected failure (missing file, bad network packet, invalid user flag) → `Result<T, E>` or `Option<T>`.
+2. **Am I writing a reusable library, or an end-user application (CLI / web server)?**
+
+Prerequisites before continuing:
+- [`panic!` and Unrecoverable Errors](/docs/error-handling/panic)
+- [Custom Error Types](/docs/error-handling/custom-errors)
+
+---
+
+## Conceptual Explanation
+
+### Libraries vs. Applications Strategy
+
+| Layer | Recommended Error Type | Ecosystem Tooling | Why |
+|---|---|---|---|
+| **Libraries & core crates** | Concrete custom `enum` implementing `std::error::Error` | Hand-written `impl` or `thiserror` | Callers need typed variants to match and recover programmatically |
+| **Binaries, CLIs, servers** | Contextual opaque error (`Box<dyn Error + Send + Sync>` or `anyhow::Error`) | `anyhow` / `eyre` with `.context(...)` | Callers only log/display the rich failure chain and return a status code |
+| **Prototypes & tests** | `Result<(), Box<dyn Error>>` or `.expect("context")` | Built-in `std` | Fast iteration while pinpointing exact line numbers on failure |
+
+### Designing Errors Out With Types (Parse, Don't Validate)
+
+Even better than returning an error everywhere is **validating once at the boundary** and storing proof in the type system:
 
 ```rust
-fn first_env_or_default(val: Option<&str>) -> &str {
-    val.filter(|s| !s.is_empty()).unwrap_or("development")
+// Rust 2021
+#[derive(Debug, Clone, Copy)]
+struct NonZeroPort(u16);
+
+impl NonZeroPort {
+    fn parse(raw: &str) -> Result<Self, String> {
+        let port: u16 = raw.trim().parse().map_err(|e| format!("invalid port: {e}"))?;
+        if port == 0 {
+            return Err(String::from("port 0 is not valid here"));
+        }
+        Ok(Self(port))
+    }
+
+    fn get(self) -> u16 {
+        self.0
+    }
+}
+
+// Downstream functions accept `NonZeroPort` and NEVER have to re-check `port == 0`!
+fn bind_message(port: NonZeroPort) -> String {
+    format!("Ready to bind :{}", port.get())
 }
 
 fn main() {
-    println!("env = {}", first_env_or_default(Some("")));
+    match NonZeroPort::parse("8080") {
+        Ok(port) => println!("{}", bind_message(port)),
+        Err(err) => eprintln!("Config failed: {err}"),
+    }
 }
 ```
 
 ### Expected Output
 
 ```text
-env = development
+Ready to bind :8080
 ```
 
-## Key Takeaways
+Look how clean `bind_message` became: because `NonZeroPort` can *only* be constructed through `parse`, downstream code **cannot accidentally receive 0** and returns zero redundant errors!
 
-- Encode invariants in types so fewer error paths even exist.
+---
+
+## Internal Working: Stack Footprint & Monomorphization Cost
+
+1. **Watch Large Error Variants (`clippy::result_large_err`):**
+   Remember `Result<T, E>` takes `max(size_of::<T>(), size_of::<E>())` bytes on every call return. Returning `Result<(), Huge1KBError>` forces every `Ok(())` call frame to reserve 1 KB on the stack! Wrap bulky error payloads in `Box<BigErrorDetails>` when `E` exceeds ~128 bytes.
+2. **Expect Messages Should Explain *Why It Must Hold*, Not *What Failed*:**
+   - Weak: `.expect("failed to parse address")`
+   - Strong: `.expect("hardcoded localhost IP literal is always valid")` (tells future maintainers why the invariant cannot fail unless someone edits the constant!).
+
+---
+
+## Visual Explanation: Error Decision Matrix
+
+Follow this decision tree to decide between **Type Construction**, **`Option<T>`**, **`Result<T, E>`**, and **`panic!`**:
+
+<CodeComparison
+  leftTitle="Anti-Pattern: Repeated Checks Everywhere"
+  leftStatus="error"
+  leftCode={`// Passes raw String everywhere, forcing every layer to return Result!
+fn send_email(raw_addr: &str) -> Result<(), AppErr> {
+    if !raw_addr.contains('@') { return Err(AppErr::BadEmail); }
+    // ...
+    Ok(())
+}`}
+  rightTitle="Best Practice: Validate Once Into Newtype"
+  rightStatus="ok"
+  rightCode={`struct Email(String); // Private field: validated in Email::parse()!
+
+fn send_email(to: &Email) {
+    // Guaranteed valid! Fewer error paths across the entire app.
+}`}
+  caption="Encoding invariants into validated newtypes eliminates redundant error checking."
+/>
+
+---
+
+## Five Production Rules Checklist
+
+1. **Never ignore `Result` silently** (`let _ = ...` requires an explicit comment explaining *why* ignoring is safe).
+2. **Avoid `.unwrap()` in shipped binary paths**—run `cargo clippy -- -W clippy::unwrap_used` in CI if your team enforces zero-unwrap production rules.
+3. **Add context at system boundaries** (include file path, URL, config key, or record ID when wrapping I/O or parse errors).
+4. **Use `let ... else` and `?`** to keep the happy path unindented and readable.
+5. **Keep public crate error types clean & decoupled** (don't leak private third-party dependency error types directly inside public signatures if you might swap that dependency later).
+
+---
+
+## Common Mistakes
+
+### 1. Logging AND Returning the Same Error
+
+Logging `eprintln!("Error: {e}")` at a low-level helper and *also* returning `Err(e)` prints the same error three or four times as it bubbles up! **Rule:** Either handle/log an error **or** propagate it—rarely both at the same layer.
+
+---
+
+## Practical Applications
+
+- **Web servers (Axum / Actix):** Request handlers return `Result<Response, ApiError>` implementing `IntoResponse`, cleanly mapping domain errors (`NotFound` -> `404`, `Unauthorized` -> `401`) centrally instead of inside every endpoint.
+- **CLIs:** Returning `Result<(), Report>` from `main` guarantees clean exit status `1` on failure while ensuring all destructors run cleanly.
+
+---
+
+## Exercises
+
+1. Refactor a function taking `port: u16` that returns `Err` when `port < 1024` into a validated `UserPort(u16)` constructor so callers construct it once at startup.
+2. Add a `debug_assert!` check for an internal invariant that executes in tests without paying runtime branching costs in `--release` builds.
+
+<KnowledgeCheck
+  question="Why should public library crates prefer custom concrete error enums over `Box<dyn std::error::Error>`?"
+  options={[
+    "`Box<dyn Error>` fails to compile in Rust 2021",
+    "Concrete enums let library callers `match` on specific failure variants cleanly without fragile downcasting or string matching",
+    "Custom error enums automatically fix errors at runtime",
+    "`Box<dyn Error>` panics whenever returned via `?`"
+  ]}
+  answer={1}
+  explanation="Library callers often need to react differently depending on *why* an operation failed (e.g., retrying on timeout vs failing on invalid credentials). Typed error enums let callers `match` exhaustively."
+  conceptLink="/docs/generics-traits/generic-types"
+  conceptLabel="Next Module: Generics & Traits"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "Libraries should return typed custom error enums; binaries/CLIs can use contextual opaque error chains.",
+    "Validate boundaries once into private-field newtypes (`Parse, don't validate`) to eliminate redundant `Result` branches.",
+    "Either log/handle an error OR propagate it upward—never double-log across layers.",
+    "Keep `Result`'s error size small (`Box` large variants) and document invariants in `.expect(\"reason\")`."
+  ]}
+/>
+
+**Next Module:** [Generic Types](/docs/generics-traits/generic-types) · [Traits](/docs/generics-traits/traits) · **Reference:** [The Rust Book Ch. 9.3](https://doc.rust-lang.org/book/ch09-03-to-panic-or-not-to-panic.html)

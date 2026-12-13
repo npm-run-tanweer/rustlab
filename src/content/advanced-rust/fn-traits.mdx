@@ -1,27 +1,185 @@
-# Fn, FnMut, FnOnce
+# `Fn`, `FnMut`, and `FnOnce`
 
-Every closure implements one or more of three traits based on how it uses captured variables:
-- **`FnOnce`**: Consumes captured variables (callable at least once).
-- **`FnMut`**: Mutates captured variables.
-- **`Fn`**: Borrows immutably (callable concurrently/repeatedly).
+When you write a generic function that accepts a closure or function pointer as a parameter, what trait bound should you put on `F`?
+
+Rust represents callable objects with a **three-tier trait hierarchy**—`FnOnce`, `FnMut`, and `Fn`—mirroring ownership rules directly: *consume (`self`), mutate (`&mut self`), or read (`&self`)*.
+
+## Introduction: The Callable Trait Hierarchy
+
+Every closure in Rust implements one or more of these standard traits:
+
+| Trait | Receiver Taken When Called | Meaning | Example Use Case |
+|---|---|---|---|
+| `FnOnce` | `self` (by value) | May move/consume captured variables; guaranteed callable **at least once** (potentially only once!) | `Option::unwrap_or_else`, `thread::spawn` |
+| `FnMut` | `&mut self` | May mutate captured variables; callable **zero or more times** sequentially | `Iterator::for_each`, `slice::sort_by` |
+| `Fn` | `&self` | Only reads captured variables (or nothing); callable **repeatedly and even concurrently** | `Iterator::map`, HTTP route handlers |
+
+Notice the **supertrait hierarchy**:
+`Fn: FnMut` and `FnMut: FnOnce`!
+- Every `Fn` closure also satisfies `FnMut` and `FnOnce`.
+- Every `FnMut` closure also satisfies `FnOnce`.
+- Plain function pointers (`fn(i32) -> i32`) implement **all three** (`Fn + FnMut + FnOnce`)!
+
+Prerequisites before continuing:
+- [Closures](/docs/advanced-rust/closures)
+- [Trait Bounds](/docs/generics-traits/trait-bounds)
+
+---
+
+## Conceptual Explanation
+
+### Choosing the Right Bound as Library Author vs Caller
 
 ```rust
-fn apply<F: Fn(i32) -> i32>(f: F, v: i32) -> i32 {
-    f(v)
+// Rust 2021
+// 1. Calls callback at most once -> accept FnOnce (maximally flexible for callers!)
+fn lazy_or<F>(opt: Option<String>, fallback: F) -> String
+where
+    F: FnOnce() -> String,
+{
+    match opt {
+        Some(v) => v,
+        None => fallback(),
+    }
+}
+
+// 2. Calls callback multiple times sequentially -> accept FnMut
+fn repeat_n<F>(n: usize, mut action: F)
+where
+    F: FnMut(usize),
+{
+    for i in 0..n {
+        action(i);
+    }
+}
+
+// 3. Calls callback cleanly without side effects on captures -> accept Fn
+fn apply_twice<F>(x: i32, f: F) -> i32
+where
+    F: Fn(i32) -> i32,
+{
+    f(f(x))
 }
 
 fn main() {
+    let default_name = String::from("Ferris");
+    // Closure MOVES & consumes `default_name`, so it ONLY implements `FnOnce`!
+    let result = lazy_or(None, move || default_name);
+    println!("lazy_or = {result}");
+
+    let mut total = 0;
+    // Closure mutates `total`, so it implements `FnMut` (and `FnOnce`), NOT `Fn`!
+    repeat_n(4, |i| total += i);
+    println!("total 0..4 = {total}");
+
     let offset = 10;
-    println!("{}", apply(|n| n + offset, 7));
+    println!("apply_twice = {}", apply_twice(5, |n| n + offset));
 }
 ```
 
 ### Expected Output
 
 ```text
-17
+lazy_or = Ferris
+total 0..4 = 6
+apply_twice = 25
 ```
 
-## Key Takeaways
+Look closely at `default_name`: returning a captured owned `String` directly *moves it out of the closure*, destroying the closure's state after one call—so it **only implements `FnOnce`**. Accepting `FnOnce` in `lazy_or` makes callers happy without forcing `.clone()`!
 
-- Accept `FnOnce` when a callback runs once, `FnMut` when it mutates state, and `Fn` for pure/reusable callbacks.
+---
+
+## Internal Working: How Trait Methods Map to Receivers
+
+Inspect the actual simplified method signatures of the three traits in `core::ops`:
+
+1. **`FnOnce::call_once(self, args)`** — Takes `self` by value, moving/destroying the closure struct on call.
+2. **`FnMut::call_mut(&mut self, args)`** — Takes exclusive `&mut self`, permitting mutation of captured state across calls while preventing overlapping re-entrant calls.
+3. **`Fn::call(&self, args)`** — Takes shared `&self`, allowing simultaneous calls across threads (`F: Fn + Sync`) with no internal mutation.
+
+Because `rustc` determines a closure's traits automatically from its body (rather than explicit annotations), **one subtle trap exists**: a `move` closure that does **not** move variables *out* of its body still implements `Fn`! Only *dropping or returning* a captured value inside the body drops a closure down to `FnOnce`-only!
+
+---
+
+## Visual Explanation: Trait Compatibility Matrix
+
+Compare what caller closures satisfy `FnOnce`, `FnMut`, and `Fn` parameters:
+
+<CodeComparison
+  leftTitle="Too Restrictive Parameter: Requiring Fn"
+  leftStatus="error"
+  leftCode={`fn run_3_times<F: Fn(usize)>(f: F) {
+    for i in 0..3 { f(i); }
+}
+// Fails! Callers CANNOT pass \`|i| count += i\` (FnMut):
+// run_3_times(|i| count += i); // E0596!`}
+  rightTitle="Idiomatic: Least Restrictive Valid Bound"
+  rightStatus="ok"
+  rightCode={`fn run_3_times<F: FnMut(usize)>(mut f: F) {
+    for i in 0..3 { f(i); }
+}
+// Accepts Fn, fn pointers, AND mutating FnMut closures!`}
+  caption="Rule of thumb: require `FnOnce` if called once, `FnMut` if called sequentially, and `Fn` only if shared/concurrent."
+/>
+
+---
+
+## Common Mistakes
+
+### 1. Forgetting `mut` on `mut f: F` When Calling an `FnMut` Parameter (`E0596`)
+
+Because calling an `FnMut` closure passes `&mut f`, the binding inside your function signature must be written `mut f: F`!
+
+### 2. Expecting `Fn` When a Closure Consumes Captured State (`E0525`)
+
+```rust
+let name = String::from("Rust");
+let bad_fn: Box<dyn Fn()> = Box::new(move || {
+    drop(name); // Consumes `name`! Now ONLY implements FnOnce -> E0525!
+});
+```
+
+**Why it fails:** If you called `bad_fn()` a second time via `&self`, `name` would already be dropped! Change to `Box::new(...)` only returning `FnOnce` (or clone inside if repeated calls need owned values).
+
+---
+
+## Practical Applications
+
+- **Standard library ergonomics:** Look at `Option::unwrap_or_else<F: FnOnce() -> T>`, `Iterator::for_each<F: FnMut(Item)>`, and `std::thread::spawn<F: FnOnce() -> T + Send + 'static>`—each uses the loosest possible `Fn*` bound!
+- **Higher-order middleware:** Web handlers shared concurrently across Tokio threads require `Fn + Send + Sync` because `&self` lets all worker threads invoke one handler simultaneously without locking.
+
+---
+
+## Exercises
+
+1. Write `fn filter_count<T, F>(items: &[T], mut pred: F) -> usize where F: FnMut(&T) -> bool` and pass a closure that also counts how many elements were inspected using a local counter variable.
+2. Explain why `let s = String::from("hi"); let c = || drop(s);` only implements `FnOnce` and cannot be called twice.
+
+<KnowledgeCheck
+  question="If a function `retry<F>(attempts: usize, mut work: F)` calls `work()` inside a `for` loop sequentially, which trait bound gives callers the MOST flexibility?"
+  options={[
+    "F: Fn() -> bool",
+    "F: FnOnce() -> bool",
+    "F: FnMut() -> bool",
+    "fn() -> bool"
+  ]}
+  answer={2}
+  explanation="`FnOnce` only allows calling `work()` a single time (so a loop cannot call it repeatedly), while `Fn` unnecessarily blocks closures that mutate local counters. `FnMut` allows both sequential repeated calls AND stateful closures (as well as all `Fn` closures and `fn` pointers!)."
+  conceptLink="/docs/advanced-rust/iterators"
+  conceptLabel="Next: Iterators"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "The callable hierarchy flows `Fn: FnMut: FnOnce` — `Fn` reads (`&self`), `FnMut` mutates (`&mut self`), and `FnOnce` consumes (`self`).",
+    "Accept `FnOnce` when calling at most once, `FnMut` for sequential loops, and `Fn` only when concurrent/shared invocation is needed.",
+    "Remember to mark `mut f: F` when invoking an `FnMut` parameter.",
+    "Non-capturing closures and top-level `fn` items automatically implement all three traits."
+  ]}
+/>
+
+**Next:** [Iterators](/docs/advanced-rust/iterators) · [Iterator Adapters](/docs/advanced-rust/iterator-adapters) · **Reference:** [The Rust Book Ch. 13.1](https://doc.rust-lang.org/book/ch13-01-closures.html#moving-captured-values-out-of-closures-and-the-fn-traits)

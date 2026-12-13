@@ -1,32 +1,187 @@
 # Traits: Defining Shared Behavior
 
-A trait defines a set of methods a type must implement—similar to interfaces in Go/Java or typeclasses in Haskell.
+Structs hold data and `impl` blocks give each struct its own methods. **Traits** go one step further: they define **shared behavioral contracts** that completely unrelated types can implement—enabling polymorphism, operator overloading, serialization, and generic algorithms.
+
+Think of traits as Rust's counterpart to interfaces (Go/Java) or typeclasses (Haskell)—with zero runtime cost by default.
+
+## Introduction: Interfaces Without Inheritance
+
+Rust has **no class inheritance**. Instead of subclassing `Animal -> Dog`, Rust models shared capabilities via composition and traits:
+- `Display` → can be formatted for users (`{}`)
+- `Clone` → can be explicitly duplicated
+- `Iterator` → produces a sequence of items
+- `PartialEq` → supports `==` and `!=`
+
+Prerequisites before continuing:
+- [Methods](/docs/data-structures/methods)
+- [Generic Functions](/docs/generics-traits/generic-functions)
+
+---
+
+## Conceptual Explanation
+
+### Defining, Implementing, and Default Trait Methods
+
+Traits can declare required signatures **and** provide default method bodies implemented in terms of those required signatures:
 
 ```rust
+// Rust 2021
 trait Summary {
-    fn summarize(&self) -> String;
+    fn author(&self) -> &str;
+
+    fn title(&self) -> &str;
+
+    // Default implementation can call required methods on `self`
+    fn summarize(&self) -> String {
+        format!("'{}' by {}", self.title(), self.author())
+    }
 }
 
-struct Article { title: String }
+struct Article {
+    headline: String,
+    writer: String,
+}
 
 impl Summary for Article {
+    fn author(&self) -> &str { &self.writer }
+    fn title(&self) -> &str { &self.headline }
+    // Inherits default `summarize()` automatically!
+}
+
+struct Post {
+    user: String,
+    body: String,
+}
+
+impl Summary for Post {
+    fn author(&self) -> &str { &self.user }
+    fn title(&self) -> &str { &self.body }
+    // Optionally override the default implementation:
     fn summarize(&self) -> String {
-        format!("Article: {}", self.title)
+        format!("@{}: {}", self.user, self.body)
     }
 }
 
 fn main() {
-    let a = Article { title: "Zero-Cost Abstractions".into() };
+    let a = Article {
+        headline: "Fearless Concurrency".into(),
+        writer: "Ferris".into(),
+    };
+    let p = Post {
+        user: "rustacean".into(),
+        body: "Monomorphization rocks!".into(),
+    };
     println!("{}", a.summarize());
+    println!("{}", p.summarize());
 }
 ```
 
 ### Expected Output
 
 ```text
-Article: Zero-Cost Abstractions
+'Fearless Concurrency' by Ferris
+@rustacean: Monomorphization rocks!
 ```
 
-## Key Takeaways
+### Blanket Implementations (`impl<T: TraitA> TraitB for T`)
 
-- Coherence (orphan rule): either the trait or the type must be local to your crate.
+Rust's standard library uses **blanket implementations** to grant new powers everywhere at once. For instance, any type implementing `Display` **automatically implements `ToString`** via:
+`impl<T: Display + ?Sized> ToString for T { ... }` — that's why `42.to_string()` and `"hi".to_string()` work out of the box!
+
+---
+
+## Internal Working: Coherence and the Orphan Rule
+
+Why can't you write `impl Display for Vec<i32>` in your own binary crate when both `Display` (from `std`) and `Vec` (from `std`) live outside your crate?
+
+This restriction is the **Orphan Rule** (part of Rust's **coherence** guarantee):
+> You may implement a trait `T` for a type `U` **only if at least one of `T` or `U` is defined locally in your current crate.**
+
+Why does Rust enforce this strictly?
+- Suppose Crate A implemented `Display for Vec<i32>` one way, and Crate B implemented `Display for Vec<i32>` differently. Linking both crates in the same binary would create **conflicting trait implementations** with no unique answer!
+- Coherence guarantees **at most one `impl Trait for Type` exists across the entire dependency graph**.
+- **Workaround when needed (Newtype Pattern):** Wrap external types in a local zero-cost tuple struct `struct PrettyVec(Vec<i32>);`, and implement `Display for PrettyVec` freely!
+
+---
+
+## Visual Explanation: Trait Resolution & Coherence
+
+See how local traits, foreign types, and orphan rule boundaries prevent conflicting `impl` collisions:
+
+<TraitAndGenericDiagram kind="bounds-where" />
+
+---
+
+## Common Mistakes
+
+### 1. Violating the Orphan Rule (`E0117`)
+
+<CodeComparison
+  leftTitle="Error: Foreign Trait on Foreign Type (E0117)"
+  leftStatus="error"
+  leftCode={`use std::fmt;
+// Neither Display (std) nor Vec (std) is local to this crate!
+impl fmt::Display for Vec<i32> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{self:?}")
+    }
+}`}
+  rightTitle="Fixed: Local Newtype Wrapper"
+  rightStatus="ok"
+  rightCode={`use std::fmt;
+struct IntList(Vec<i32>); // Local tuple struct!
+
+impl fmt::Display for IntList {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}", self.0)
+    }
+}`}
+  caption="Wrapping an external type in a local tuple struct has zero runtime cost and satisfies coherence."
+/>
+
+### 2. Calling a Trait Method Without Importing the Trait
+
+Inherent methods on a struct are always visible, but **trait methods (`Hash::finish`, `io::Read::read`, `Summary::summarize`) only appear in scope when the trait itself is imported** (`use crate::Summary;`). That's why std traits like `Clone` and `Iterator` live in the prelude while `std::io::Write` must be imported explicitly.
+
+---
+
+## Practical Applications
+
+- **Extension traits:** Add helper methods cleanly to external types you don't own (for example, `trait StrExt { fn is_blank(&self) -> bool; } impl StrExt for str { ... }`)—completely legal because `StrExt` is local!
+- **Operator overloading (`std::ops`):** Implementing `Add`, `Deref`, `Index`, or `PartialEq` makes custom domain structs (`Matrix`, `Vec2`) behave like native types cleanly.
+
+---
+
+## Exercises
+
+1. Define a trait `Describable` with a required `fn kind(&self) -> &str` and a default `fn banner(&self) -> String` method, then implement it for two unrelated structs (`Database` and `Cache`).
+2. Wrap `Vec<String>` in `struct CsvRow(Vec<String>)` and implement `std::fmt::Display` to format items comma-separated without violating the orphan rule.
+
+<KnowledgeCheck
+  question="Why does Rust's orphan rule forbid writing `impl std::fmt::Display for std::collections::HashMap<String, i32>` directly in your application crate?"
+  options={[
+    "`HashMap` is private to the compiler",
+    "Because both `Display` and `HashMap` belong to external crates (`std`); allowing it could break coherence if two dependencies wrote conflicting implementations",
+    "`Display` can only be derived via macros, never implemented manually",
+    "Traits cannot be implemented on generic structs"
+  ]}
+  answer={1}
+  explanation="Coherence requires at most one implementation of a trait for a given type program-wide. Requiring either the trait or the type to be local guarantees unrelated crates cannot conflict."
+  conceptLink="/docs/generics-traits/trait-bounds"
+  conceptLabel="Next: Trait Bounds"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "Traits define shared method interfaces and optional default implementations without class inheritance.",
+    "A trait method is callable only when the trait is in scope.",
+    "The orphan rule (coherence) requires either the trait or the type to be defined in the current crate; use a zero-cost newtype struct when adapting external types.",
+    "Blanket `impl`s (like `ToString` for all `T: Display`) attach capabilities to entire families of types automatically."
+  ]}
+/>
+
+**Next:** [Trait Bounds](/docs/generics-traits/trait-bounds) · [Trait Objects](/docs/generics-traits/trait-objects) · **Reference:** [The Rust Book Ch. 10.2](https://doc.rust-lang.org/book/ch10-02-traits.html)

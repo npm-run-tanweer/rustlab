@@ -1,21 +1,151 @@
 # Closures
 
-Closures are anonymous functions that can capture variables from their enclosing scope.
+When sorting a list by a custom field, filtering records matching a threshold, or spawning a worker thread with nearby configuration, defining a full top-level `fn` that accepts five extra context parameters is tedious boilerplate.
+
+**Closures** are anonymous functions you can store in variables, pass as callbacks, or return from functions—with the superpower that they **capture variables from their surrounding scope automatically**.
+
+## Introduction: Functions That Capture Their Environment
+
+Unlike top-level `fn` items (which only see their explicit arguments and `static`s), a closure `|arg| body` automatically captures local bindings using the **least-restrictive mode** needed:
+1. **Shared borrow (`&T`)** if the closure only reads the variable.
+2. **Exclusive mutable borrow (`&mut T`)** if the closure modifies the variable.
+3. **Move / value transfer (`T`)** if the closure moves or drops the variable—or when you explicitly write `move |arg| ...`.
+
+Prerequisites before continuing:
+- [References and Borrowing](/docs/ownership/references)
+- [Functions](/docs/fundamentals/functions)
+
+---
+
+## Conceptual Explanation
+
+### Three Capture Modes in Action
 
 ```rust
+// Rust 2021
 fn main() {
-    let factor = 3;
-    let scale = |x: i32| x * factor;
-    println!("5 * 3 = {}", scale(5));
+    let prefix = String::from("LOG");
+    // 1. Only reads `prefix` -> captures `&prefix`
+    let show = |msg: &str| println!("[{prefix}] {msg}");
+    show("booting");
+    println!("owner still usable: {prefix}");
+
+    // 2. Mutates `list` -> captures `&mut list`
+    let mut list = vec![1, 2];
+    let mut push_num = |n: i32| list.push(n);
+    push_num(3);
+    push_num(4);
+    println!("list after mut closure = {list:?}");
+
+    // 3. `move` keyword forces ownership transfer even if body only reads!
+    let secret = String::from("token-xyz");
+    let print_owned = move || println!("owned inside closure: {secret}");
+    print_owned();
+    // `secret` was moved into `print_owned`, so `println!("{secret}")` here fails with E0382!
 }
 ```
 
 ### Expected Output
 
 ```text
-5 * 3 = 15
+[LOG] booting
+owner still usable: LOG
+list after mut closure = [1, 2, 3, 4]
+owned inside closure: token-xyz
 ```
 
-## Internal Working
+### Edition 2021 Disjoint Field Capture Improvement
 
-The compiler synthesizes an anonymous struct holding only the captured bindings (by `&`, `&mut`, or by value via `move`).
+Starting in **Rust 2021**, closures capture **only the individual struct fields** actually used inside the closure body rather than borrowing the entire struct! That lets another closure mutably borrow `config.retries` at the same time another reads `config.host`.
+
+---
+
+## Internal Working: Compiler-Generated Anonymous Structs
+
+Closures do **not** allocate on the heap unless you explicitly wrap them in `Box<dyn Fn>`. Behind the scenes, `rustc` transforms every closure expression into:
+
+1. **An anonymous, unnameable `struct`:**
+   - Every captured variable becomes a field inside that hidden struct (`prefix: &'a String`, or `list: &'a mut Vec<i32>`, or `secret: String`).
+   - Calling `size_of_val(&closure)` reveals the exact byte size of its captured fields (for example, `0` bytes if it captures nothing!).
+2. **Generated Trait Implementations (`FnOnce`, `FnMut`, `Fn`):**
+   Depending on how those captured fields are used inside the closure body, `rustc` automatically implements the matching call traits (and even `Copy`, `Clone`, `Send`, `Sync` if every captured field implements them!).
+3. **Why Closures Differ From `fn` Pointers:**
+   A non-capturing closure (`|x| x + 1`) has zero fields and can coerce cleanly into a plain function pointer `fn(i32) -> i32`. Any closure capturing variables carries state and cannot become a raw `fn` pointer.
+
+---
+
+## Visual Explanation: How Closures Capture State
+
+Compare shared capture (`&T`), mutable capture (`&mut T`), and `move` ownership transfer inside the synthesized closure struct:
+
+<TraitAndGenericDiagram kind="closure-capture" />
+
+---
+
+## Common Mistakes
+
+### 1. Mutating Captured Data While Closure Borrow Is Active (`E0502`)
+
+<CodeComparison
+  leftTitle="Error: Closure Still Holds Shared Borrow"
+  leftStatus="error"
+  leftCode={`let mut list = vec![1, 2, 3];
+let print_len = || println!("len = {}", list.len());
+list.push(4);    // E0502: mutable borrow while \`print_len\` borrows \`list\`!
+print_len();     // \`print_len\` keeps \`&list\` alive until this line`}
+  rightTitle="Fixed: Call Closure Before Mutating"
+  rightStatus="ok"
+  rightCode={`let mut list = vec![1, 2, 3];
+let print_len = || println!("len = {}", list.len());
+print_len();     // Last use of \`print_len\` -> \`&list\` ends under NLL!
+list.push(4);    // Safe now!
+println!("{list:?}");`}
+  caption="Closure borrows follow Non-Lexical Lifetimes just like ordinary `&` and `&mut` references."
+/>
+
+### 2. Forgetting `move` When Returning a Closure or Spawning a Thread (`E0373`)
+
+Returning `|| x + 1` or passing a closure to `std::thread::spawn` without `move` fails (`E0373: closure may outlive the current function, but it borrows x`) because the stack frame holding `x` exits while the closure keeps running! Use `move || ...`.
+
+---
+
+## Practical Applications
+
+- **Zero-overhead callbacks:** Iterator `.map(|x| x * 2)` and `.sort_by_key(|u| u.score)` inline the closure directly into machine loops.
+- **Background workers (`thread::spawn(move || ...)`):** Moving ownership cleanly into a spawned worker closure guarantees zero dangling stack borrows.
+
+---
+
+## Exercises
+
+1. Write a closure `let mut count = 0; let mut next_id = || { count += 1; count };` and verify why `next_id` must be bound as `let mut next_id`.
+2. Return a closure `fn multiplier(k: i32) -> impl Fn(i32) -> i32` using `move` and call it on 3 inputs.
+
+<KnowledgeCheck
+  question={"What happens at compile time when a closure writes `move || println!(\"{name}\")` even though its body only reads `name`?"}
+  options={[
+    "The closure allocates `name` inside a global variable",
+    "`move` forces the closure's hidden struct to take ownership of `name` by value (or Copy if `Copy`) rather than storing a `&name` reference—while still allowing the closure to implement `Fn`",
+    "`move` makes the closure callable only once (`FnOnce`)",
+    "`move` clones heap Strings automatically"
+  ]}
+  answer={1}
+  explanation="The `move` keyword controls HOW variables enter the closure (by value instead of by reference), which is independent of HOW the body uses them afterward. Because the body only reads `name`, the closure still implements `Fn` and can be called repeatedly!"
+  conceptLink="/docs/advanced-rust/fn-traits"
+  conceptLabel="Next: Fn, FnMut, FnOnce"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "Closures capture environment variables with the least-restrictive mode needed: `&T`, `&mut T`, or by-value move.",
+    "`rustc` compiles every closure into an anonymous struct storing its captured bindings with zero heap allocation.",
+    "Use `move || ...` whenever a closure outlives the current stack frame (returning closures or spawning threads).",
+    "Closures capturing nothing coerce seamlessly to `fn(...) -> ...` function pointers."
+  ]}
+/>
+
+**Next:** [`Fn`, `FnMut`, `FnOnce`](/docs/advanced-rust/fn-traits) · [Iterators](/docs/advanced-rust/iterators) · **Reference:** [The Rust Book Ch. 13.1](https://doc.rust-lang.org/book/ch13-01-closures.html)

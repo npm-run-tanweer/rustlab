@@ -1,24 +1,185 @@
 # Atomics and Memory Ordering
 
-`std::sync::atomic` provides lock-free thread-safe primitives (`AtomicUsize`, `AtomicBool`) backed by CPU atomic instructions.
+Acquiring a `Mutex` puts a thread to sleep in the kernel if contended. When synchronizing a single counter, shutdown flag, sequence ID, or lock-free ring index across threads, hardware CPU instructions let threads update variables **without blocking or OS locks**—using **`std::sync::atomic`**.
+
+## Introduction: Lock-Free Shared Primitives
+
+Rust's atomic types (`AtomicBool`, `AtomicUsize`, `AtomicI64`, `AtomicPtr`, etc.) expose methods taking `&self` (interior mutability!) that compile directly down to CPU atomic instructions (`LOCK XADD`, `CAS`, load-link/store-conditional):
+- Multiple threads can read and update an atomic concurrently with **zero data races** (unlike unsynchronized mutable statics, which are UB).
+- Because they only synchronize individual machine words, every atomic method accepts an explicit **`Ordering`** describing what guarantees threads observe around surrounding memory accesses!
+
+Prerequisites before continuing:
+- [Shared State](/docs/concurrency/shared-state)
+- [`Send` and `Sync`](/docs/concurrency/send-sync)
+
+---
+
+## Conceptual Explanation
+
+### Counters (`Relaxed`) vs Cross-Thread Publishing (`Release` / `Acquire`)
 
 ```rust
-use std::sync::atomic::{AtomicUsize, Ordering};
+// Rust 2021
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::thread;
 
 fn main() {
-    let hits = AtomicUsize::new(0);
-    hits.fetch_add(1, Ordering::Relaxed);
-    hits.fetch_add(1, Ordering::Relaxed);
-    println!("hits = {}", hits.load(Ordering::Relaxed));
+    // 1. Standalone counter where only total sum matters -> Ordering::Relaxed
+    let hits = Arc::new(AtomicUsize::new(0));
+    let mut workers = Vec::new();
+
+    for _ in 0..4 {
+        let h = Arc::clone(&hits);
+        workers.push(thread::spawn(move || {
+            for _ in 0..1_000 {
+                h.fetch_add(1, Ordering::Relaxed);
+            }
+        }));
+    }
+    for w in workers {
+        w.join().unwrap();
+    }
+    println!("total atomic hits = {}", hits.load(Ordering::Relaxed));
+
+    // 2. Flag gating another variable/progress -> Release/Acquire pair!
+    let ready = Arc::new(AtomicBool::new(false));
+    let ready_tx = Arc::clone(&ready);
+
+    let producer = thread::spawn(move || {
+        // Any non-atomic work performed BEFORE `Release` store is guaranteed
+        // visible to any thread observing `Acquire` load == true!
+        ready_tx.store(true, Ordering::Release);
+    });
+
+    while !ready.load(Ordering::Acquire) {
+        std::hint::spin_loop();
+    }
+    producer.join().unwrap();
+    println!("Acquire saw Release flag = {}", ready.load(Ordering::Acquire));
 }
 ```
 
 ### Expected Output
 
 ```text
-hits = 2
+total atomic hits = 4000
+Acquire saw Release flag = true
 ```
 
-## Key Takeaways
+*(Note on `spin_loop` vs parking: Tight spin-waiting burns CPU cycles and should generally only wait tiny nanoseconds; for general signaling across longer waits, use a `Condvar`, `thread::park`, or channel.)*
 
-- Use `Ordering::SeqCst` or `Acquire/Release` when synchronizing memory beyond a single counter.
+---
+
+## Internal Working: CPU Caches, Reordering, and Memory Orderings
+
+Why isn't `Ordering::Relaxed` always enough?
+Modern compilers **and** modern multi-core CPUs (especially ARM/Apple Silicon's weak memory model!) reorder independent memory reads and writes across core store buffers for speed!
+
+Rust follows the C++20 memory ordering model with exact guarantees:
+
+| Ordering | Guarantees | Typical Cost | When to Use |
+|---|---|---|---|
+| **`Relaxed`** | Atomic for *that single variable only*; zero ordering guarantees with other memory writes/reads | Cheapest (plain load/store or atomic RMW) | Metrics counters (`fetch_add`), statistics where order vs other variables doesn't matter |
+| **`Release` (Store)** | Guarantees **no prior read/write** in this thread moves *after* this store | Cheap barrier on ARM/RISC-V; nearly free on x86-64 | Publishing data / setting a `ready = true` flag or dropping an `Arc` |
+| **`Acquire` (Load)** | Guarantees **no subsequent read/write** in this thread moves *before* this load | Cheap barrier on ARM/RISC-V; nearly free on x86-64 | Checking a `ready` flag before reading published state (`AcqRel` for RMW like `compare_exchange`) |
+| **`SeqCst`** | Sequential Consistency: all threads agree on a **single total global order** across all `SeqCst` ops | Highest barrier cost (`MFENCE` / `DMB` flushes) | Default when correctness reasoning gets subtle (e.g., Dekker/Peterson mutual exclusion across multiple flags) |
+
+*(Note: Why did `Arc::drop` in the earlier chapter use `Release` on `fetch_sub` followed by an `Acquire` fence only when hitting 0? To establish a happens-before edge ensuring no thread's reads leak past the final thread freeing `T`!)*
+
+---
+
+## Visual Explanation: `Release` / `Acquire` Happens-Before Edge
+
+Trace how a `Release` store on Producer creates a synchronization barrier paired with Consumer's `Acquire` load—and why `Relaxed` lets CPU/compiler reordering slip past:
+
+<ConcurrencyDiagram kind="atomic-ordering" />
+
+---
+
+## Compare-And-Swap (`compare_exchange` vs `compare_exchange_weak`)
+
+Lock-free algorithms update shared state conditionally using Compare-And-Swap (CAS):
+
+```rust
+// Rust 2021
+use std::sync::atomic::{AtomicU64, Ordering};
+
+fn try_bump_max(max: &AtomicU64, candidate: u64) {
+    let mut current = max.load(Ordering::Relaxed);
+    while candidate > current {
+        match max.compare_exchange_weak(
+            current,
+            candidate,
+            Ordering::AcqRel,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => break,
+            Err(actual) => current = actual, // Retry with newly observed value
+        }
+    }
+}
+```
+
+Use `compare_exchange_weak` inside retry loops (faster on LL/SC architectures like ARM where spurious failures are harmlessly retried), and `compare_exchange` when checking once without a loop!
+
+---
+
+## Common Mistakes
+
+### 1. Assuming Two Separate `.load()` + `.store()` Calls Are Atomic Together
+
+```rust
+// RACE CONDITION! Thread A and B both load `10`, both add 1, both store `11` (lost update!).
+let val = counter.load(Ordering::SeqCst);
+counter.store(val + 1, Ordering::SeqCst);
+```
+
+**Fix:** Always use single read-modify-write instructions: `counter.fetch_add(1, ...)` or a CAS loop `compare_exchange_weak`!
+
+### 2. Using `Relaxed` to Signal Ownership/Buffer Readiness
+
+If Thread A writes a payload buffer and sets `READY.store(true, Ordering::Relaxed)`, Thread B reading `READY.load(Ordering::Relaxed) == true` can legally read **stale zeros from Thread A's buffer** on ARM CPUs! Always use **`Release` -> `Acquire`** whenever one atomic guards visibility of other memory.
+
+---
+
+## Practical Applications
+
+- **Graceful shutdown signals:** `static SHUTDOWN: AtomicBool = AtomicBool::new(false);` toggled by a Ctrl+C handler and checked cheaply (`Relaxed` / `Acquire`) inside worker loops.
+- **High-frequency metrics & sequence generators:** Generating monotonic request IDs via `NEXT_ID.fetch_add(1, Ordering::Relaxed)` across 64 threads with zero `Mutex` locks!
+
+---
+
+## Exercises
+
+1. Implement a `try_bump_max` test across 4 threads passing values `[10, 42, 7, 99]` into a shared `AtomicU64` and assert the final value is `99`.
+2. Explain in words why `x86-64` sometimes hides `Relaxed` bugs during local laptop testing that later fail on Apple Silicon (`aarch64`)—and why testing with `loom` or disciplined `Release`/`Acquire` prevents platform-specific race bugs!
+
+<KnowledgeCheck
+  question="Why does `Arc` use `Ordering::Release` when decrementing its strong count and an `Ordering::Acquire` fence before dropping `T`?"
+  options={[
+    "Because `Relaxed` does not support subtraction",
+    "To guarantee a happens-before memory barrier so all reads/mutations performed on `T` by earlier threads strictly finish before the final thread runs `T::drop`",
+    "Because `Release` freezes all CPU cores briefly",
+    "To bypass `Send` and `Sync` checks"
+  ]}
+  answer={1}
+  explanation="Without `Release` -> `Acquire`, hardware memory reordering could let the final thread begin destructing `T` while another thread's prior reads were still in flight in CPU buffers!"
+  conceptLink="/docs/concurrency/async-await"
+  conceptLabel="Next: Async / Await in Rust"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "Atomics (`AtomicBool`, `AtomicUsize`, etc.) perform lock-free thread-safe single-word reads, writes, and read-modify-write (`fetch_add`, `compare_exchange`).",
+    "Use `Ordering::Relaxed` only for isolated counters/flags that do not publish other memory writes.",
+    "Use `Release` (writer) + `Acquire` (reader) whenever one atomic signals visibility of surrounding data.",
+    "Use `SeqCst` when reasoning spans multiple atomic variables; verify subtle lock-free code with the `loom` model checker."
+  ]}
+/>
+
+**Next:** [`async` / `.await`](/docs/concurrency/async-await) · [Futures & `Pin`](/docs/concurrency/futures-pin) · **Reference:** [std::sync::atomic](https://doc.rust-lang.org/std/sync/atomic/index.html)

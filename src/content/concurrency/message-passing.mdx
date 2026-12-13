@@ -1,26 +1,173 @@
-# Message Passing
+# Message Passing With Channels
 
-Rust's standard library provides multi-producer, single-consumer channels in `std::sync::mpsc`.
+Go's famous concurrency proverb applies equally well to idiomatic Rust:
+> *"Do not communicate by sharing memory; instead, share memory by communicating."*
+
+Rather than guarding shared buffers behind nested mutexes, threads can **hand off owned data cleanly** from producer to consumer through **channels** (`std::sync::mpsc`).
+
+## Introduction: `mpsc` (Multiple Producer, Single Consumer)
+
+`std::sync::mpsc` stands for **Multiple Producer, Single Consumer**:
+- Calling `mpsc::channel()` returns a linked pair `(tx, rx)` (**transmitter** / sender, **receiver**).
+- You can **`tx.clone()`** to create multiple producer threads all feeding the same receiver.
+- Only **one** `rx` exists (`!Sync`), draining messages safely on the consumer thread.
+- Crucially: **`tx.send(value)` MOVES ownership of `value`**! Once sent, the sending thread **cannot accidentally read or mutate `value` again**—enforced at compile time!
+
+Prerequisites before continuing:
+- [OS Threads](/docs/concurrency/threads)
+- [Move Semantics](/docs/ownership/move-semantics)
+
+---
+
+## Conceptual Explanation
+
+### Unbounded (`channel`) vs. Bounded (`sync_channel`) & Iterating Over `rx`
 
 ```rust
+// Rust 2021
 use std::sync::mpsc;
 use std::thread;
 
+#[derive(Debug)]
+enum JobResult {
+    Computed { worker: usize, value: i32 },
+}
+
 fn main() {
     let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        tx.send(String::from("ping from worker")).unwrap();
-    });
-    println!("Received: {}", rx.recv().unwrap());
+
+    for worker in 0..3 {
+        let tx_worker = tx.clone();
+        thread::spawn(move || {
+            let msg = JobResult::Computed {
+                worker,
+                value: (worker as i32 + 1) * 10,
+            };
+            // Moves ownership of `msg` cleanly across threads!
+            tx_worker.send(msg).expect("receiver still alive");
+        });
+    }
+
+    // CRITICAL: Drop the original `tx` in `main`! Otherwise `for item in rx`
+    // would block forever waiting on an unused open sender handle!
+    drop(tx);
+
+    // Iterating `rx` reads messages until ALL `Sender` handles drop!
+    for received in rx {
+        println!("Received: {received:?}");
+    }
+    println!("Channel closed cleanly after all senders finished.");
 }
 ```
 
-### Expected Output
+### Expected Output (Arrival Order Across Workers May Vary)
 
 ```text
-Received: ping from worker
+Received: Computed { worker: 0, value: 10 }
+Received: Computed { worker: 2, value: 30 }
+Received: Computed { worker: 1, value: 20 }
+Channel closed cleanly after all senders finished.
 ```
 
-## Internal Working
+*(Note: Because OS threads race to execute `.send()`, arrival order `[0, 2, 1]` vs `[0, 1, 2]` is nondeterministic across runs.)*
 
-`tx.send(val)` **moves** ownership into the channel, preventing the sender from mutating the message after sending.
+---
+
+## Internal Working: Ownership Handoff, Disconnection, and Backpressure
+
+1. **Zero-Copy Ownership Transfer:**
+   When `tx.send(vec_of_bytes)` runs, Rust copies **only the 24-byte `Vec` stack header** into the channel's internal ring/queue—zero deep copying of the heap elements! Because ownership moved out of the sender, **two threads never touch the same buffer concurrently**.
+2. **Channel Closure Signals:**
+   - If **all `Sender`s drop**, `rx.recv()` returns `Err(RecvError)` (and `for msg in rx` terminates cleanly!).
+   - If the **`Receiver` drops early**, calling `tx.send(val)` returns `Err(SendError(val))`, handing **back ownership of `val`** to the sender so nothing is silently lost!
+3. **`channel()` vs. `sync_channel(bound)` (Backpressure!):**
+   - `mpsc::channel()` has an **unbounded buffer**: fast producers never block—meaning a slow consumer can cause runaway RAM growth!
+   - `mpsc::sync_channel(capacity)` creates a **bounded buffer**: once `capacity` messages sit unread in the queue, `tx.send(...)` blocks the producer thread until the consumer drains space (`capacity = 0` turns it into a synchronous **rendezvous** handshake!).
+4. **Blocking vs Polling (`recv` vs `try_recv`):**
+   - `rx.recv()` sleeps the thread (zero CPU burn) until a message arrives or the channel closes.
+   - `rx.try_recv()` checks immediately without blocking (`Ok(msg)`, `Err(Empty)`, or `Err(Disconnected)`).
+
+---
+
+## Visual Explanation: Channel Ownership Handoff
+
+Step interactively through how `tx.send(msg)` transfers ownership out of the producer's frame through the queue to the consumer:
+
+<ConcurrencyExplorer preset="mpsc-transfer" />
+
+And see the multi-producer channel topology directly:
+
+<ConcurrencyDiagram kind="channel-mpsc" />
+
+---
+
+## Common Mistakes
+
+### 1. Forgetting to Drop the Original `tx` Before `for msg in rx` (Classic Hang!)
+
+<CodeComparison
+  leftTitle="Deadlock Hang: Original tx Never Drops"
+  leftStatus="error"
+  leftCode={`let (tx, rx) = mpsc::channel();
+let tx2 = tx.clone();
+thread::spawn(move || { tx2.send(1).unwrap(); });
+
+// HANGS FOREVER! \`tx\` in \`main\` is still alive, so \`rx\` waits forever!
+for x in rx { println!("{x}"); }`}
+  rightTitle="Fixed: Drop Unused tx in Main"
+  rightStatus="ok"
+  rightCode={`let (tx, rx) = mpsc::channel();
+let tx2 = tx.clone();
+thread::spawn(move || { tx2.send(1).unwrap(); });
+
+drop(tx); // Now only \`tx2\` inside worker remains; \`rx\` exits when worker ends!
+for x in rx { println!("{x}"); }`}
+  caption="A channel closes only when EVERY `Sender` clone (including the original `tx` in `main`) is dropped."
+/>
+
+### 2. Using a Sent Value After `tx.send(val)` (`E0382`)
+
+`tx.send(my_string)` moves `my_string`. If you also need a local read-only copy, clone explicitly or wrap immutable payloads in `Arc<T>` before sending!
+
+---
+
+## Practical Applications
+
+- **Worker pools & log aggregators:** Multiple parser/worker threads streaming parsed structs (`tx.clone()`) to one dedicated file-writer or UI thread (`rx`)—completely eliminating lock contention on files or UI!
+- **Multi-producer / multi-consumer needs:** Notice `std::sync::mpsc` has only *one* consumer (`rx`). When multiple worker threads need to pull jobs from one shared queue, use the popular **`crossbeam-channel`** or **`flume`** crates (which add MPMC, faster queues, and `select!`).
+
+---
+
+## Exercises
+
+1. Build a bounded pipeline with `mpsc::sync_channel(2)` where a producer sends numbers `1..=6` and a consumer sleeps `10ms` between `recv()` calls; print timestamps/steps showing the producer blocking on backpressure after buffering 2 items.
+2. Intentionally `drop(rx)` before the producer sends and handle `Err(SendError(unreturned_val))` without panicking.
+
+<KnowledgeCheck
+  question="Why does `for msg in rx { ... }` hang indefinitely if you cloned `tx` for worker threads but forgot `drop(tx)` in `main`?"
+  options={[
+    "`rx` requires a `join()` call before iterating",
+    "The channel remains open as long as at least one `Sender` handle (`tx`) still exists; because `main` holds the original unused `tx`, `rx` assumes more messages might still arrive",
+    "`mpsc::channel` never closes automatically unless `rx.close()` is called",
+    "Cloned senders break `Iterator` implementation"
+  ]}
+  answer={1}
+  explanation="An `mpsc` channel closes (`recv()` returns `Err` / `for msg in rx` exits) only when ALL `Sender` handles have been dropped. Dropping the unused original `tx` in `main` ensures closure happens cleanly as soon as the worker threads drop their clones."
+  conceptLink="/docs/concurrency/shared-state"
+  conceptLabel="Next: Shared-State Concurrency"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "`mpsc::channel()` pairs multiple cloned `Sender` handles (`tx.clone()`) with one `Receiver` (`rx`).",
+    "`tx.send(val)` moves ownership into the channel so producers cannot mutate data after sending.",
+    "Channels close automatically once every `Sender` drops (don't forget to drop unused original `tx` handles!).",
+    "Prefer `sync_channel(cap)` over unbounded `channel()` in production pipelines to apply backpressure."
+  ]}
+/>
+
+**Next:** [Shared State (`RwLock` / `Mutex`)](/docs/concurrency/shared-state) · [`Arc<Mutex<T>>`](/docs/concurrency/mutex-arc) · **Reference:** [The Rust Book Ch. 16.2](https://doc.rust-lang.org/book/ch16-02-message-passing.html)

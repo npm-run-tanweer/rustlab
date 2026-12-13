@@ -1,33 +1,159 @@
-# panic! and Unrecoverable Errors
+# `panic!` and Unrecoverable Errors
 
-`panic!` aborts execution cleanly when a program hits an unrecoverable invariant violation or bug.
+Most failures—missing files, malformed JSON, dropped network sockets—are *expected* conditions your program should handle gracefully. But sometimes software reaches an impossible state: an out-of-bounds array index, an internal invariant violated due to a logic bug, or failed initialization with no valid fallback.
 
-## Explicit Panic vs Bounds Checks
+Rust cleanly splits failures into two categories:
+1. **Unrecoverable errors (`panic!`)**: Something broke an invariant that should never happen.
+2. **Recoverable errors ([`Result<T, E>`](/docs/error-handling/result))**: An operation failed in a way callers can catch, retry, or report.
+
+## Introduction: What Happens When Rust Panics?
+
+Calling `panic!("reason")` immediately halts normal execution on the current thread, prints the failure message plus source file/line location, and either **unwinds** the stack cleanly or **aborts** the process.
+
+Unlike C's out-of-bounds buffer access—which silently reads/corrupts adjacent memory (Undefined Behavior)—Rust checks bounds and triggers a deterministic panic before invalid memory is ever read.
+
+Prerequisites before continuing:
+- [Scope and Drop](/docs/ownership/scope)
+- [`Option<T>`](/docs/data-structures/option)
+
+---
+
+## Conceptual Explanation
+
+### Explicit Panics vs. Runtime Guard Checks
 
 ```rust
-fn divide_checked(a: i32, b: i32) -> i32 {
-    if b == 0 {
-        panic!("divisor cannot be zero");
+// Rust 2021
+fn get_checked_element(slice: &[i32], idx: usize) -> i32 {
+    if idx >= slice.len() {
+        panic!("index {idx} exceeds slice length {}", slice.len());
     }
-    a / b
+    slice[idx]
 }
 
 fn main() {
-    println!("10 / 2 = {}", divide_checked(10, 2));
+    let nums = [10, 20, 30];
+    println!("middle = {}", get_checked_element(&nums, 1));
+
+    // Safe alternative when index might come from untrusted input:
+    println!("safe out-of-bounds = {:?}", nums.get(10));
 }
 ```
 
 ### Expected Output
 
 ```text
-10 / 2 = 5
+middle = 20
+safe out-of-bounds = None
 ```
 
-## Internal Working
+### Setting `RUST_BACKTRACE=1` During Debugging
 
-By default, `panic!` **unwinds** the stack, running `Drop` destructors for all active frames so resources aren't leaked. In `Cargo.toml`, setting `panic = "abort"` skips unwinding for smaller binaries.
+When a panic occurs in development, re-run with `RUST_BACKTRACE=1` (or `RUST_BACKTRACE=full`) to print the complete call stack showing every frame leading up to the panic:
 
-## Key Takeaways
+```bash
+RUST_BACKTRACE=1 cargo run
+```
 
-- Reserve `panic!` for broken invariants, tests, and prototypes.
-- Return `Result<T, E>` for expected failures like I/O or invalid user input.
+---
+
+## Internal Working: Unwinding vs. Aborting
+
+When `panic!` executes, Rust gives binary authors two strategies configured in `Cargo.toml`:
+
+1. **`panic = "unwind"` (Default):**
+   Rust walks backward up the call stack frame by frame, executing **`Drop` destructors** for every local variable in every active function. File handles flush/close, heap memory frees cleanly, and mutexes unlock (marking themselves **poisoned** so other threads see inconsistent state!). Only the panicking thread terminates—a parent thread calling `handle.join()` receives `Err(...)`, and HTTP servers keep serving other requests.
+2. **`panic = "abort"`:**
+   Skips stack unwinding entirely and asks the OS to terminate the process immediately (releasing process memory at OS level). Configured under `[profile.release]` in `Cargo.toml`, this shrinks binary size and removes unwinding metadata tables—popular in embedded `no_std` targets and tiny containers.
+
+```toml
+[profile.release]
+panic = "abort"
+```
+
+---
+
+## Visual Explanation: Stack Unwinding vs Process Abort
+
+Compare how `panic!` tears down stack frames cleanly in `unwind` mode versus terminating immediately in `abort` mode:
+
+<ControlFlowDiagram kind="panic-unwind" />
+
+---
+
+## Catching Panics at FFI Boundaries (`catch_unwind`)
+
+`std::panic::catch_unwind` lets a thread trap an unwinding panic (for example, preventing a Rust panic from unwinding across a C `extern "C"` FFI boundary, which is Undefined Behavior). However, **`catch_unwind` is NOT general exception handling** (`try/catch`)—it cannot catch panics compiled with `panic = "abort"`. Use `Result` for normal error flow!
+
+---
+
+## Common Mistakes
+
+### 1. Using `.unwrap()` on External/User Input
+
+Calling `input.parse::<u16>().unwrap()` or `fs::read_to_string(path).unwrap()` turns a normal recoverable failure into a process crash. Prefer `?`, `match`, or `.unwrap_or(...)`.
+
+### 2. Using `panic!` for Expected Validation Errors
+
+<CodeComparison
+  leftTitle="Fragile: Panicking on User Input"
+  leftStatus="error"
+  leftCode={`fn parse_age(raw: &str) -> u8 {
+    let n: u8 = raw.parse().unwrap();
+    if n == 0 { panic!("age cannot be 0"); }
+    n
+}`}
+  rightTitle="Robust: Returning Result"
+  rightStatus="ok"
+  rightCode={`fn parse_age(raw: &str) -> Result<u8, String> {
+    let n: u8 = raw.parse().map_err(|e| format!("invalid number: {e}"))?;
+    if n == 0 {
+        return Err(String::from("age must be greater than zero"));
+    }
+    Ok(n)
+}`}
+  caption="Reserve `panic!` for broken internal invariants or test failures (`assert_eq!`), never user validation."
+/>
+
+---
+
+## Practical Applications
+
+- **Guaranteed invariants & tests:** `assert!`, `assert_eq!`, `unreachable!()`, and `todo!()` use `panic!` internally to catch bugs immediately during development and CI.
+- **Poisoning detection on threads:** Multi-threaded servers survive single-worker panics cleanly because unwinding isolates the crash to that thread's `JoinHandle`.
+
+---
+
+## Exercises
+
+1. Write a small binary that calls `nums.get(5)` cleanly via `Option`, then intentionally runs `panic!` inside a secondary `std::thread::spawn` and inspects `handle.join().is_err()` from `main` without crashing `main`.
+2. Add `RUST_BACKTRACE=1 cargo run` when triggering a sample index-out-of-bounds error locally to read the backtrace frames.
+
+<KnowledgeCheck
+  question={"What is the primary difference between Rust's default `panic = \"unwind\"` and `panic = \"abort\"`?"}
+  options={[
+    "`unwind` silently ignores errors and keeps running the panicking function",
+    "`unwind` walks up the call stack running `Drop` destructors for each frame, whereas `abort` immediately terminates the process without unwinding (producing smaller binaries)",
+    "`abort` only runs in debug builds",
+    "`unwind` leaks all heap allocations until OS cleanup"
+  ]}
+  answer={1}
+  explanation={"By default, Rust unwinds the stack cleanly, calling `Drop` on active variables so resources close properly. Configuring `panic = \"abort\"` skips unwinding metadata for smaller executables and immediate termination."}
+  conceptLink="/docs/error-handling/result"
+  conceptLabel="Next: Result<T, E> and Recoverable Errors"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "`panic!` handles unrecoverable invariant bugs and tests; out-of-bounds indexing panics safely instead of causing UB.",
+    "Default unwinding calls `Drop` down the call stack; `panic = \"abort\"` exits immediately with smaller binary size.",
+    "`catch_unwind` exists for thread/FFI boundaries, not as replacement for `Result<T, E>`.",
+    "Always inspect `RUST_BACKTRACE=1` when debugging unexpected panics."
+  ]}
+/>
+
+**Next:** [`Result<T, E>`](/docs/error-handling/result) · [Propagating Errors](/docs/error-handling/propagating) · **Reference:** [The Rust Book Ch. 9.1](https://doc.rust-lang.org/book/ch09-01-unrecoverable-errors-with-panic.html)

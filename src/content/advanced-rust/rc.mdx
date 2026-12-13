@@ -1,24 +1,171 @@
 # Smart Pointers: `Rc<T>`
 
-`Rc<T>` (Reference Counted) enables **multiple shared owners** of immutable data on a single thread.
+Single ownership (`Box<T>`, `String`, `Vec<T>`) handles 90%+ of Rust programs cleanly. But certain data structures genuinely require **multiple owners** sharing the exact same data—for instance, a graph where multiple edges point to one node, or a UI tree where several components share an immutable theme stylesheet without knowing which component will drop last.
+
+On a single thread, Rust models **shared ownership** using **`std::rc::Rc<T>`** (*Reference Counted* smart pointer).
+
+## Introduction: Single-Threaded Shared Ownership
+
+An **`Rc<T>`** stores `T` on the heap alongside a counter tracking how many active `Rc<T>` handles currently point to it:
+- Calling **`Rc::clone(&rc)`** does **NOT** deep-copy `T`! It simply increments the strong counter by 1 (`O(1)`) and returns another owning pointer to the same heap block.
+- Dropping each `Rc<T>` decrements the counter by 1.
+- Only when the **final** `Rc<T>` handle drops (`strong_count == 0`) is `T` dropped and freed!
+
+Prerequisites before continuing:
+- [`Box<T>`](/docs/advanced-rust/box)
+- [Scope and Drop](/docs/ownership/scope)
+
+---
+
+## Conceptual Explanation
+
+### Sharing Subgraphs With `Rc::clone`
 
 ```rust
+// Rust 2021
 use std::rc::Rc;
 
+#[derive(Debug)]
+enum SharedList {
+    Cons(i32, Rc<SharedList>),
+    Nil,
+}
+
+use SharedList::{Cons, Nil};
+
 fn main() {
-    let shared = Rc::new(String::from("Shared Graph Node"));
-    let a = Rc::clone(&shared);
-    let b = Rc::clone(&shared);
-    println!("strong count = {}, value = {a}, {b}", Rc::strong_count(&shared));
+    // Shared tail node `[5 -> 10 -> Nil]`
+    let shared_tail = Rc::new(Cons(5, Rc::new(Cons(10, Rc::new(Nil)))));
+    println!("count after creating shared_tail = {}", Rc::strong_count(&shared_tail));
+
+    // Branch A: `[3 -> 5 -> 10 -> Nil]`
+    let branch_a = Cons(3, Rc::clone(&shared_tail));
+    println!("count after branch_a = {}", Rc::strong_count(&shared_tail));
+
+    {
+        // Branch B: `[4 -> 5 -> 10 -> Nil]`
+        let branch_b = Cons(4, Rc::clone(&shared_tail));
+        println!("count inside scope (branch_b live) = {}", Rc::strong_count(&shared_tail));
+        println!("branch_b = {branch_b:?}");
+    } // `branch_b` drops here -> counter decrements from 3 back to 2!
+
+    println!("count after branch_b dropped = {}", Rc::strong_count(&shared_tail));
+    println!("branch_a still valid = {branch_a:?}");
 }
 ```
 
 ### Expected Output
 
 ```text
-strong count = 3, value = Shared Graph Node, Shared Graph Node
+count after creating shared_tail = 1
+count after branch_a = 2
+count inside scope (branch_b live) = 3
+branch_b = Cons(4, Cons(5, Cons(10, Nil)))
+count after branch_b dropped = 2
+branch_a still valid = Cons(3, Cons(5, Cons(10, Nil)))
 ```
 
-## Key Takeaways
+*(Style note: Idiomatic Rust writes `Rc::clone(&shared_tail)` rather than `shared_tail.clone()`, making it visually obvious to readers that only a cheap counter bump happens—not an expensive deep copy!)*
 
-- `Rc<T>` is **not** thread-safe; use `Arc<T>` across threads.
+---
+
+## Internal Working: `RcBox<T>` Heap Layout & Why It Is `!Send`
+
+1. **Heap Block (`RcBox<T>`):**
+   Calling `Rc::new(val)` performs one heap allocation holding:
+   - `strong: Cell<usize>` (number of active `Rc<T>` owners)
+   - `weak: Cell<usize>` (number of active `Weak<T>` non-owning handles + 1 implicit weak if strong > 0)
+   - `value: T` inline right after the counts!
+2. **Why `Rc<T>` Yields Immutable Access Only (`&T` via `Deref`):**
+   Because multiple `Rc` handles share `value` simultaneously, allowing `&mut T` directly would violate Borrowing Rule 1 (multiple aliases mutating the same memory)! Whenever you genuinely need interior mutation inside `Rc`, combine `Rc<RefCell<T>>` (covered in [`RefCell<T>`](/docs/advanced-rust/refcell)).
+3. **Why `Rc<T>` Refuses to Cross Threads (`!Send` and `!Sync`):**
+   To keep increments ultra-fast, `Rc` uses a **plain non-atomic** integer `Cell<usize>`. If two threads called `Rc::clone` simultaneously, non-atomic `count += 1` would suffer data races and leak or double-free memory! Rust marks `Rc<T>` `!Send` and `!Sync`, failing compilation immediately if you try passing `Rc` to `thread::spawn`.
+
+---
+
+## Visual Explanation: Shared Owners Pointing to One `RcBox<T>`
+
+Inspect how multiple `Rc<T>` pointers share a single heap allocation and decrement `strong_count` as scopes end:
+
+<SmartPointerDiagram kind="rc" />
+
+---
+
+## `Rc<str>` and `Rc<[T]>` for Immutable Shared Strings/Slices
+
+If you share long read-only strings across AST nodes or config objects on a single thread, **`Rc<str>`** (`Rc::from("text")`) avoids an extra indirection compared to `Rc<String>` (`Rc` -> `String` -> heap bytes) because `Rc<str>` stores the counter and string bytes inline in **one single allocation**!
+
+---
+
+## Common Mistakes
+
+### 1. Sending `Rc<T>` Into `std::thread::spawn` (`E0277`)
+
+<CodeComparison
+  leftTitle="Compile Error: Rc Is Not Send (E0277)"
+  leftStatus="error"
+  leftCode={`use std::rc::Rc;
+use std::thread;
+
+let data = Rc::new(vec![1, 2, 3]);
+thread::spawn(move || {
+    println!("{data:?}"); // E0277: \`Rc<Vec<i32>>\` cannot be sent between threads safely!
+});`}
+  rightTitle="Fixed: Use Arc Across Threads"
+  rightStatus="ok"
+  rightCode={`use std::sync::Arc;
+use std::thread;
+
+let data = Arc::new(vec![1, 2, 3]);
+thread::spawn(move || {
+    println!("{data:?}"); // Compiles safely with atomic ref counting!
+}).join().unwrap();`}
+  caption="When data crosses thread boundaries, replace `Rc<T>` with atomic `Arc<T>`."
+/>
+
+### 2. Creating Reference Cycles With `Rc<RefCell<T>>`
+
+Two `Rc` allocations pointing to each other keep `strong_count >= 1` forever, leaking memory! Break parent/back-links using [`Weak<T>`](/docs/advanced-rust/weak).
+
+---
+
+## Practical Applications
+
+- **ASTs, compilers & UI layout trees:** Nodes sharing immutable symbol tables, stylesheets, or sub-expressions on the UI/compiler thread with zero synchronization locks.
+- **Single-threaded async / WASM runtimes:** Event loops pinned to a single thread avoid atomic CPU instructions using `Rc<RefCell<State>>`.
+
+---
+
+## Exercises
+
+1. Construct two `Cons` chains sharing one `Rc::new(Cons(99, Rc::new(Nil)))` tail, print `Rc::strong_count` before, during, and after an inner `{}` block drops one chain.
+2. Convert `let s: String = ...` into `let shared: Rc<str> = Rc::from(s.as_str());` and verify cloning `shared` increments `Rc::strong_count(&shared)` without cloning the bytes.
+
+<KnowledgeCheck
+  question="Why does Rust prevent `Rc<T>` from being sent across threads via `std::thread::spawn`?"
+  options={[
+    "`Rc<T>` allocates on the stack instead of the heap",
+    "`Rc<T>` updates its reference count using fast non-atomic operations; concurrent threads modifying the count would cause a data race, so `Rc<T>` is `!Send` and `!Sync`",
+    "`Rc<T>` can only store integer primitives",
+    "Threads in Rust can only share `Copy` types"
+  ]}
+  answer={1}
+  explanation="`Rc` uses non-atomic `Cell<usize>` increments/decrements to avoid atomic CPU synchronization cost on single-threaded code. Rust's type system blocks sending `Rc` across threads (`!Send`); use `Arc<T>` for thread-safe reference counting."
+  conceptLink="/docs/advanced-rust/arc"
+  conceptLabel="Next: Atomic Reference Counting (Arc<T>)"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "`Rc<T>` enables multiple owners of read-only heap data on a single thread.",
+    "`Rc::clone(&x)` increments the reference count in O(1) without deep-copying `T`.",
+    "`T` is dropped and freed only when `strong_count` reaches zero.",
+    "`Rc<T>` is `!Send` and `!Sync`; use `Arc<T>` for multi-threaded sharing and `Rc<RefCell<T>>` for single-threaded interior mutation."
+  ]}
+/>
+
+**Next:** [`Arc<T>`](/docs/advanced-rust/arc) · [`RefCell<T>`](/docs/advanced-rust/refcell) · **Reference:** [The Rust Book Ch. 15.4](https://doc.rust-lang.org/book/ch15-04-rc.html)

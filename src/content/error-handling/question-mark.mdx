@@ -1,34 +1,170 @@
-# The ? Operator
+# The `?` Operator
 
-The `?` operator unwraps `Ok(v)` (or `Some(v)`) and returns `Err(e.into())` (or `None`) early from the enclosing function.
+Deeply nested `match` blocks obscure the happy path of any algorithm. Rust's postfix **`?` operator** (question mark) keeps error handling explicit in type signatures while flattening multi-step fallible code into clean, sequential lines.
 
-## Ergonomic Early Returns
+## Introduction: Concise Fallible Control Flow
+
+When placed after an expression returning `Result<T, E>` or `Option<T>`:
+- On `Ok(v)` / `Some(v)` → `?` unwraps `v` and continues executing the current function.
+- On `Err(e)` / `None` → `?` converts `e` (if `Result`) via `From::from(e)` and immediately returns `Err(converted)` / `None` from the enclosing function or closure.
+
+Prerequisites before continuing:
+- [Propagating Errors](/docs/error-handling/propagating)
+- [`Option<T>`](/docs/data-structures/option)
+
+---
+
+## Conceptual Explanation
+
+### Chaining `?` Across Steps and in `main()`
 
 ```rust
-fn sum_pair(a: &str, b: &str) -> Result<i32, std::num::ParseIntError> {
-    let x: i32 = a.parse()?;
-    let y: i32 = b.parse()?;
-    Ok(x + y)
+// Rust 2021
+use std::error::Error;
+
+fn parse_pair(a: &str, b: &str) -> Result<i32, std::num::ParseIntError> {
+    let left: i32 = a.trim().parse()?;
+    let right: i32 = b.trim().parse()?;
+    Ok(left + right)
+}
+
+// `main()` itself can return `Result<(), E>`!
+fn run_demo() -> Result<(), Box<dyn Error>> {
+    let sum = parse_pair(" 18 ", "24")?;
+    println!("sum = {sum}");
+
+    // Also works seamlessly with Option when inside an Option-returning helper:
+    fn last_char_first_line(text: &str) -> Option<char> {
+        text.lines().next()?.chars().last()
+    }
+    println!("last char = {:?}", last_char_first_line("ferris\nrust"));
+
+    Ok(())
 }
 
 fn main() {
-    println!("{:?}", sum_pair("12", "30"));
-    println!("{:?}", sum_pair("12", "oops"));
+    if let Err(err) = run_demo() {
+        eprintln!("Demo error: {err}");
+    }
 }
 ```
 
 ### Expected Output
 
 ```text
-Ok(42)
-Err(ParseIntError { kind: InvalidDigit })
+sum = 42
+last char = Some('s')
 ```
 
-## Internal Working
+Notice how `last_char_first_line` chained two `.` / `?` operations on `Option`: if `.lines().next()` returns `None` (empty input), `?` immediately exits with `None`.
 
-`expr?` automatically calls `From::from(err)` on the error value, allowing seamless conversion into custom or boxed error types.
+---
 
-## Key Takeaways
+## Internal Working: Desugaring and Automatic `From` Conversion
 
-- `?` eliminates nested `match` pyramids while preserving full type safety.
-- `main()` itself can return `Result<(), Box<dyn std::error::Error>>`.
+Conceptually (modulo the unstable `Try`/`Residual` trait internals in `core::ops`), writing:
+
+```rust
+let x = expr?;
+```
+
+is equivalent to:
+
+```rust
+let x = match expr {
+    Ok(val) => val,
+    Err(err) => return Err(From::from(err)),
+};
+```
+
+Look closely at **`From::from(err)`**:
+1. Every type automatically implements `From<Self>` (identity conversion), so returning the *same* error type costs zero extra work.
+2. If your function returns `Result<_, MyError>` and `MyError` implements `From<ParseIntError>`, `?` **automatically upgrades** `ParseIntError` into `MyError`!
+3. If your function returns `Result<_, Box<dyn Error>>`, `?` automatically boxes any concrete error type implementing `std::error::Error`.
+
+*(Note: `?` does NOT convert between `Option` and `Result` automatically—convert first via `.ok_or(err)?` or `.ok()?`!)*
+
+---
+
+## Visual Explanation: Step-by-Step `?` Expansion
+
+Follow how `?` desugars and branches on `Ok`/`Err` across sequential calls:
+
+<ControlFlowDiagram kind="question-mark" />
+
+---
+
+## Using `?` in Closures and `main`
+
+- **`fn main() -> Result<(), Box<dyn std::error::Error>>`**: Completely valid! If `main` returns `Err(e)`, the Rust runtime prints the error via `Debug` and exits with a non-zero exit code (`1`). (For prettier `Display`-formatted CLI errors, handle `Err` cleanly in `main` using `eprintln!("{e}")` + `std::process::exit(1)`.)
+- **Closures have their own return boundary:** Remember that using `?` inside `.map(|x| foo(x)?)` returns from the **closure**, NOT from the outer function!
+
+---
+
+## Common Mistakes
+
+### 1. Mixing `Option` and `Result` Directly With `?` (`E0277`)
+
+<CodeComparison
+  leftTitle="Error: Using ? on Option Inside Result Fn"
+  leftStatus="error"
+  leftCode={`fn first_port(ports: &[&str]) -> Result<u16, String> {
+    // \`ports.first()\` returns Option<&&str>, NOT Result!
+    let raw = ports.first()?; // E0277: \`?\` couldn't convert \`NoneError\`
+    raw.parse().map_err(|e| format!("{e}"))
+}`}
+  rightTitle="Fixed: Bridge Option -> Result via .ok_or()"
+  rightStatus="ok"
+  rightCode={`fn first_port(ports: &[&str]) -> Result<u16, String> {
+    let raw = ports.first().ok_or("no ports provided")?;
+    raw.parse().map_err(|e| format!("{e}"))
+}`}
+  caption="Use `.ok_or(...)` or `.ok_or_else(...)` to turn `None` into `Err(...)` before applying `?`."
+/>
+
+### 2. Forgetting `Ok(())` at the End of a Unit `Result` Function
+
+Because `?` only early-returns on failure, the bottom of a `fn save() -> Result<(), io::Error>` function must explicitly end with `Ok(())`.
+
+---
+
+## Practical Applications
+
+- **Fluent method chains:** `File::open(path)?.read_to_string(&mut buf)?;` reads cleanly left-to-right without temporary variables or nested matches.
+- **Test functions:** Writing `#[test] fn parses_ok() -> Result<(), Box<dyn Error>>` lets test helpers use `?` instead of sprinkling `.unwrap()` across setup code, producing clear failure messages!
+
+---
+
+## Exercises
+
+1. Write a `#[test]`-style function `run_check() -> Result<(), String>` combining `Option::ok_or` + `.parse()` + `?`.
+2. Verify what happens when calling `first_token(line: &str) -> Option<&str>` using `line.trim().split_whitespace().next()` vs `?`.
+
+<KnowledgeCheck
+  question="What trait enables `?` to automatically convert a `std::io::Error` into your custom `AppError` enum?"
+  options={[
+    "Copy",
+    "From<std::io::Error> implemented for AppError",
+    "Deref",
+    "Default"
+  ]}
+  answer={1}
+  explanation="Inside `Result` propagation, `?` runs `From::from(err)` on the error variant, allowing seamless conversion whenever the target error type implements `From<SourceError>`."
+  conceptLink="/docs/error-handling/custom-errors"
+  conceptLabel="Next: Custom Error Types"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "`?` unwraps `Ok(v)` / `Some(v)` and early-returns `Err(From::from(e))` / `None`.",
+    "`From` implementations let `?` convert sub-errors cleanly into unified domain error types.",
+    "Bridge `Option` into a `Result` function with `.ok_or(err)?` (or `.ok()?` in reverse).",
+    "Both `main()` and unit tests can return `Result<(), E>` directly."
+  ]}
+/>
+
+**Next:** [Custom Error Types](/docs/error-handling/custom-errors) · [Best Practices](/docs/error-handling/best-practices) · **Reference:** [Rust Edition & Reference: `?` operator](https://doc.rust-lang.org/reference/expressions/operator-expr.html#the-question-mark-operator)

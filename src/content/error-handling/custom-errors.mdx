@@ -1,46 +1,182 @@
 # Custom Error Types
 
-Defining your own error enum gives callers structured cases to match on and clean `Display` messages.
+Returning `Result<T, String>` works for tiny scripts, and `Box<dyn std::error::Error>` works well in binaries—but in **libraries and serious modules**, callers need to inspect *why* something failed programmatically (`NotFound` vs `Timeout` vs `InvalidConfig`).
 
-## Implementing `Display` and `Error`
+Custom error enums implement standard Rust error traits so callers can `match` structurally, log cleanly, and convert underlying sub-errors automatically with `?`.
+
+## Introduction: What Makes a Good Rust Error Type?
+
+A standard idiomatic Rust error type implements four traits:
+1. **`std::fmt::Debug`:** Programmer diagnostics (always derivable via `#[derive(Debug)]`).
+2. **`std::fmt::Display`:** Human-readable lowercase error message (no trailing period, matching stdlib convention).
+3. **`std::error::Error`:** Marks the type as a formal error (optionally exposing `.source()` to inspect wrapped root causes).
+4. **`From<SubError>`:** Lets `?` lift underlying `io::Error`, `ParseIntError`, etc. into your custom enum seamlessly.
+
+Prerequisites before continuing:
+- [Enums](/docs/data-structures/enums)
+- [The `?` Operator](/docs/error-handling/question-mark)
+
+---
+
+## Conceptual Explanation
+
+### Building a Complete Idiomatic Error Enum by Hand
 
 ```rust
+// Rust 2021
+use std::error::Error;
 use std::fmt;
+use std::num::ParseIntError;
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 enum ConfigError {
-    EmptyKey,
-    InvalidPort(u16),
+    EmptyInput,
+    ParsePort(ParseIntError),
+    ReservedPort(u16),
 }
 
 impl fmt::Display for ConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::EmptyKey => write!(f, "configuration key cannot be empty"),
-            Self::InvalidPort(p) => write!(f, "port {p} is reserved"),
+            Self::EmptyInput => write!(f, "configuration line cannot be empty"),
+            Self::ParsePort(err) => write!(f, "invalid port integer: {err}"),
+            Self::ReservedPort(port) => write!(f, "port {port} is reserved (< 1024)"),
         }
     }
 }
 
-impl std::error::Error for ConfigError {}
+impl Error for ConfigError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::ParsePort(err) => Some(err),
+            _ => None,
+        }
+    }
+}
 
-fn validate(key: &str, port: u16) -> Result<(), ConfigError> {
-    if key.is_empty() { return Err(ConfigError::EmptyKey); }
-    if port < 1024 { return Err(ConfigError::InvalidPort(port)); }
-    Ok(())
+impl From<ParseIntError> for ConfigError {
+    fn from(err: ParseIntError) -> Self {
+        Self::ParsePort(err)
+    }
+}
+
+fn parse_service_port(raw: &str) -> Result<u16, ConfigError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(ConfigError::EmptyInput);
+    }
+    let port: u16 = trimmed.parse()?; // Calls From<ParseIntError> automatically!
+    if port < 1024 {
+        return Err(ConfigError::ReservedPort(port));
+    }
+    Ok(port)
 }
 
 fn main() {
-    println!("{}", validate("host", 80).unwrap_err());
+    for sample in ["8080", "", "80", "oops"] {
+        match parse_service_port(sample) {
+            Ok(p) => println!("'{sample}' -> OK ({p})"),
+            Err(e) => println!("'{sample}' -> ERR: {e}"),
+        }
+    }
 }
 ```
 
 ### Expected Output
 
 ```text
-port 80 is reserved
+'8080' -> OK (8080)
+'' -> ERR: configuration line cannot be empty
+'80' -> ERR: port 80 is reserved (< 1024)
+'oops' -> ERR: invalid port integer: invalid digit found in string
 ```
 
-## Key Takeaways
+---
 
-- Implement `Debug`, `Display`, and `std::error::Error` (or use `thiserror` in libraries).
+## Internal Working: Trait Cohesion and Error Chains
+
+1. **Why Implement `Error::source()`?**
+   When an error wraps an inner `io::Error` or `ParseIntError`, returning `Some(err)` from `source()` lets error reporters walk the entire causal chain (`Caused by: ...`) without gluing strings together destructively (`format!("{e}")` erases the underlying type!).
+2. **`Box<dyn Error + Send + Sync>`:**
+   Note that multi-threaded or `async` runtimes (like Tokio) expect errors crossing thread boundaries to also satisfy `Send + Sync + 'static`. Concrete enums whose fields are all `Send + Sync` satisfy those marker traits automatically!
+3. **Why Real Libraries Use `thiserror`:**
+   As you noticed above, implementing `Display`, `Error::source`, and `From` by hand is clean and zero-dependency, though repetitive across 15 variants. In Cargo projects, the `thiserror` crate generates **that exact same hand-written trait boilerplate** at compile time via `#[derive(Error)]` with zero runtime overhead!
+
+---
+
+## Visual Explanation: Error Wrapping Chain (`source()`)
+
+Trace how concrete sub-errors lift into a unified domain `enum` via `From` while preserving `.source()` links:
+
+<CodeComparison
+  leftTitle="Lossy String Flattening"
+  leftStatus="error"
+  leftCode={`// Loses concrete types: callers cannot \`match\` on ReservedPort!
+fn parse(s: &str) -> Result<u16, String> {
+    s.parse().map_err(|e| format!("{e}"))
+}`}
+  rightTitle="Structured Enum With Display + Error + From"
+  rightStatus="ok"
+  rightCode={`// Callers can cleanly branch on ConfigError::ReservedPort(80)
+// AND print user-friendly Display text OR walk .source()!
+fn parse(s: &str) -> Result<u16, ConfigError> {
+    let p: u16 = s.parse()?;
+    Ok(p)
+}`}
+  caption="Structured error enums serve both machine inspection (`match`) and human logs (`Display`)."
+/>
+
+---
+
+## Common Mistakes
+
+### 1. Duplicating Child Error Messages in Both `Display` and `source()`
+
+If `Display` already embeds `{err}` *and* `source()` returns `Some(err)`, logging tools that walk `source()` print the inner message twice. Convention: `Display` prints the **wrapper** message (`"failed to parse port"`), while `source()` exposes the underlying `ParseIntError`!
+
+### 2. Exposing Raw `String` Errors in Public Library Crates
+
+Strings force callers into brittle `.contains("...")` checks and block internationalization or retry classification. Keep public crate APIs typed with custom enums!
+
+---
+
+## Practical Applications
+
+- **SDK & HTTP clients:** `enum ApiError { Transport(TransportError), RateLimited { retry_after_secs: u64 }, Unauthorized }` lets callers automatically retry only `RateLimited` while logging `Unauthorized`.
+- **Non-exhaustive public enums (`#[non_exhaustive]`):** Adding `#[non_exhaustive]` on a public library error enum lets you add new error variants in minor releases without breaking downstream callers!
+
+---
+
+## Exercises
+
+1. Add an `Io(std::io::Error)` variant to `ConfigError`, implement `From<std::io::Error>` and update `Display` + `Error::source`.
+2. Write a small helper `print_error_chain(mut err: &dyn Error)` that loops `while let Some(src) = err.source()` printing every cause in the chain.
+
+<KnowledgeCheck
+  question="What is the purpose of overriding `fn source(&self) -> Option<&(dyn Error + 'static)>` on a custom error enum?"
+  options={[
+    "It automatically prints stack traces on panic",
+    "It lets error reporters and callers walk down to the underlying wrapped root-cause error without string parsing",
+    "It converts the error into a `String`",
+    "It prevents the `?` operator from returning early"
+  ]}
+  answer={1}
+  explanation="`Error::source()` preserves the structured link to the underlying error (like `io::Error` inside `ConfigError::Io`), enabling callers and loggers to inspect full causal chains."
+  conceptLink="/docs/error-handling/best-practices"
+  conceptLabel="Next: Error Handling Best Practices"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "Idiomatic custom error enums implement `Debug`, `Display`, `std::error::Error`, and `From<SubError>`.",
+    "Override `Error::source()` when wrapping inner errors so causal chains stay inspectable.",
+    "Use concrete error enums in library APIs (`#[non_exhaustive]` for semver evolution), and reserve `thiserror` when managing many variants.",
+    "Avoid turning structured errors into raw `String`s prematurely."
+  ]}
+/>
+
+**Next:** [Error Handling Best Practices](/docs/error-handling/best-practices) · [Traits](/docs/generics-traits/traits) · **Reference:** [std::error::Error](https://doc.rust-lang.org/std/error/trait.Error.html)

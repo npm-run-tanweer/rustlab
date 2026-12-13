@@ -1,25 +1,175 @@
 # Unsafe Rust
 
-`unsafe` unlocks five superpowers—dereferencing raw pointers, calling `unsafe` functions, mutating `static mut`, implementing `unsafe` traits, and reading `union` fields—while keeping the rest of Rust's safety checks active.
+Safe Rust refuses to compile any program where static rules cannot prove memory safety—including hardware register access, OS system calls, FFI calls into C libraries, or performance-critical data structures like `Vec::split_at_mut` whose disjoint pointer arithmetic is proven manually by humans.
+
+For those systems boundaries, Rust provides an explicit opt-in escape hatch: **`unsafe`**.
+
+## Introduction: What `unsafe` Means (And What It Doesn't!)
+
+Crucial misconception check: **`unsafe` does NOT turn off the borrow checker or disable Rust's safety checks!**
+
+References (`&T`, `&mut T`) inside an `unsafe { ... }` block are **still borrow-checked identically**. Wrapping code in `unsafe` grants **exact access to five specific capabilities ("superpowers")** where the compiler trusts *you* to uphold the memory-safety contract:
+
+1. **Dereference a raw pointer** (`*const T` or `*mut T`).
+2. **Call an `unsafe fn` or method** (including C `extern "C"` FFI functions).
+3. **Access or modify a mutable `static` variable** (`static mut`).
+4. **Implement an `unsafe trait`** (such as `Send` or `Sync`).
+5. **Access fields of a `union`** (C-compatible untagged unions).
+
+Prerequisites before continuing:
+- [Borrowing Rules](/docs/ownership/borrowing-rules)
+- [Dangling References](/docs/ownership/dangling-references)
+
+---
+
+## Conceptual Explanation
+
+### Safe Abstractions Over Minimal `unsafe` Cores
+
+How does the standard library implement `slice.split_at_mut(mid)` when returning **two** `&mut [T]` halves from one slice looks like overlapping mutable borrows? By auditing a tiny `unsafe` core inside a 100% safe function signature:
 
 ```rust
-fn main() {
-    let mut num = 5;
-    let r1 = &raw const num;
-    let r2 = &raw mut num;
+// Rust 2021
+use std::slice;
+
+fn safe_split_at_mut(values: &mut [i32], mid: usize) -> (&mut [i32], &mut [i32]) {
+    let len = values.len();
+    // 1. Uphold bounds invariant BEFORE touching raw pointers!
+    assert!(mid <= len, "mid index {mid} out of bounds for len {len}");
+
+    let ptr = values.as_mut_ptr();
+
+    // 2. Minimal unsafe block with explicit // SAFETY: justification:
+    // SAFETY: `mid <= len`, so `ptr..ptr+mid` and `ptr+mid..ptr+len` are
+    // valid, aligned, initialized, and strictly non-overlapping slices within
+    // the same live allocation borrowed exclusively by `values`.
     unsafe {
-        *r2 += 10;
-        println!("raw read = {}", *r1);
+        (
+            slice::from_raw_parts_mut(ptr, mid),
+            slice::from_raw_parts_mut(ptr.add(mid), len - mid),
+        )
     }
+}
+
+fn main() {
+    let mut nums = [10, 20, 30, 40, 50];
+    let (left, right) = safe_split_at_mut(&mut nums, 2);
+    left[0] = 99;
+    right[2] = 55;
+    println!("after split mutation: {nums:?}");
 }
 ```
 
 ### Expected Output
 
 ```text
-raw read = 15
+after split mutation: [99, 20, 30, 40, 55]
 ```
 
-## Key Takeaways
+### Raw Pointers (`*const T` and `*mut T`)
 
-- Wrap `unsafe` primitives inside minimal, well-audited safe abstractions with clear `// SAFETY:` comments.
+Unlike `&T` / `&mut T`:
+- Raw pointers **can be null**, **ignore borrowing rules** (aliasing `*const T` and `*mut T` to the same address is legal to *create* cleanly in safe Rust—note `&raw const x` in Rust 1.82+ or `&x as *const T`), and **have no automatic `Drop`**.
+- **Creating** a raw pointer is safe; **dereferencing** (`*ptr`) requires `unsafe` because reading invalid, unaligned, null, or aliased-mutated memory is **Undefined Behavior (UB)**.
+
+---
+
+## Internal Working: Undefined Behavior, Stacked Borrows, and FFI
+
+1. **What Undefined Behavior Means in Rust/LLVM:**
+   Once an `unsafe` block violates an invariant—dereferencing null/dangling/unaligned pointers, creating two simultaneous aliasing `&mut T` references, or reading uninitialized bytes (`MaybeUninit<T>`)—**the optimizer assumes it never happens** and may delete branches or corrupt unrelated code across the entire binary!
+2. **Rust 2024 Subtle Change (`unsafe_op_in_unsafe_fn`):**
+   Historically in Rust 2021, an `unsafe fn foo()` allowed unsafe operations directly anywhere in its body. Idiomatic modern Rust (and **default warning/error in Rust 2024**) requires explicit inner `unsafe { ... }` blocks inside `unsafe fn` bodies so every individual unsafe operation stays explicitly fenced and documented with `// SAFETY:`.
+3. **FFI (`extern "C"`):**
+   Calling C functions (`unsafe extern "C"` in Rust 2024) always requires `unsafe` because `rustc` cannot verify C code for buffer bounds, thread safety, or lifetimes. (Never let a Rust `panic!` unwind across an `extern "C"` boundary—wrap FFI callbacks with `catch_unwind` or `panic = "abort"`!)
+
+---
+
+## Visual Explanation: Encapsulating `unsafe` Inside a Safe Contract
+
+Compare exposed raw `unsafe` helpers against Rust's idiomatic **safe boundary wrapper** pattern:
+
+<CodeComparison
+  leftTitle="Anti-Pattern: Leaking Raw Unsafe Invariants to Callers"
+  leftStatus="error"
+  leftCode={`// Forces EVERY caller to use unsafe and verify bounds themselves!
+unsafe fn write_index(ptr: *mut i32, idx: usize, val: i32) {
+    *ptr.add(idx) = val;
+}`}
+  rightTitle="Idiomatic: Enforce Preconditions, Encapsulate Unsafe"
+  rightStatus="ok"
+  rightCode={`fn write_checked(slice: &mut [i32], idx: usize, val: i32) -> bool {
+    if let Some(slot) = slice.get_mut(idx) {
+        *slot = val;
+        true
+    } else {
+        false
+    }
+}`}
+  caption="Whenever an invariant can be checked safely (or wrapped behind an owning struct), keep the public API 100% safe."
+/>
+
+---
+
+## Common Mistakes
+
+### 1. Creating Overlapping Mutable References via Raw Pointers
+
+```rust
+// UNDEFINED BEHAVIOR! Even if you don't write through both simultaneously:
+// Creating two live `&mut` references to the SAME memory location violates aliasing invariants!
+let mut x = 10;
+let p = &raw mut x; // (or &mut x as *mut i32)
+// unsafe { let r1 = &mut *p; let r2 = &mut *p; ... } // UB under Miri / LLVM noalias!
+```
+
+### 2. Mutating Immutable Data (`&T` -> `*mut T` -> write)
+
+Casting `&T` directly into `*mut T` and mutating it is **Immediate Undefined Behavior** unless wrapped in `UnsafeCell<T>`! Always use `UnsafeCell` (or `Cell`/`RefCell`/`Mutex`) for interior mutability.
+
+### 3. Skipping **Miri** During Testing
+
+Cargo's interpreter **`cargo miri test`** executes your `unsafe` tests on an abstract machine that immediately detects unaligned pointers, out-of-bounds reads, aliasing violations, and uninitialized memory!
+
+---
+
+## Practical Applications
+
+- **Standard library foundations:** `Vec<T>`, `String`, `Arc<T>`, `Mutex<T>`, and `HashMap` are all written with tiny, heavily audited `unsafe` cores exposing completely safe APIs.
+- **Systems interfaces:** Memory-mapped hardware registers (`embedded`), SIMD intrinsics, zero-copy DMA rings, and C/C++/Python FFI bindings (`libc`, `pyo3`, `wasm-bindgen`).
+
+---
+
+## Exercises
+
+1. Write a small `safe_swap(slice: &mut [i32], i: usize, j: usize)` **without** `unsafe` first using `slice.swap(i, j)`, then inspect how `std::slice::swap` uses `ptr::swap` safely after bounds checks.
+2. Document every precondition inside a `// SAFETY:` comment above a raw pointer read (`slice::get_unchecked`) inside an explicit `if idx < slice.len()` branch.
+
+<KnowledgeCheck
+  question="What happens to Rust's borrow checker inside an `unsafe { ... }` block?"
+  options={[
+    "The borrow checker turns completely off for everything inside the block",
+    "All normal `&T` and `&mut T` borrow-checking rules STAY active; `unsafe` only enables five specific operations (raw pointer deref, calling `unsafe fn`, `static mut`, `unsafe trait`, `union` fields)",
+    "All variables inside `unsafe` become raw pointers automatically",
+    "Runtime garbage collection is enabled inside `unsafe`"
+  ]}
+  answer={1}
+  explanation="`unsafe` never disables borrow checking or type safety! Normal references (`&T`, `&mut T`) remain strictly checked—you only gain permission to use the five explicitly unsafe features while taking responsibility for their safety invariants."
+  conceptLink="/docs/concurrency/fundamentals"
+  conceptLabel="Next Module: Concurrency Fundamentals"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "`unsafe` enables five specific capabilities—it never disables the borrow checker on regular `&T` / `&mut T` references.",
+    "Always encapsulate `unsafe` inside minimal modules exposing 100% safe abstractions verified by preconditions and tests.",
+    "Write explicit `// SAFETY:` comments explaining why every precondition holds, and test `unsafe` code with `cargo miri test`.",
+    "Never create aliasing `&mut T` references or mutate `&T` without `UnsafeCell<T>`."
+  ]}
+/>
+
+**Next Module:** [Concurrency Fundamentals](/docs/concurrency/fundamentals) · [FFI & C Interop](/docs/systems-programming/ffi) · **Reference:** [The Rustonomicon](https://doc.rust-lang.org/nomicon/)

@@ -1,22 +1,146 @@
 # Concurrency Fundamentals
 
-Rust catches data races at compile time using ownership and the `Send` / `Sync` marker traits—known as **fearless concurrency**.
+Writing concurrent code in C or C++ has historically meant walking through a minefield of subtle bugs: two threads mutating the same memory unsafely (**data races**), pointers freed by one thread while another reads them, or non-atomic updates producing corrupted values that only crash once a month in production.
+
+Rust calls its approach **Fearless Concurrency** because the **very same ownership, borrowing, and type system rules** that protect single-threaded memory also **prevent data races at compile time**.
+
+## Introduction: Concurrency vs. Parallelism
+
+Before writing multi-threaded code, separate two concepts cleanly:
+- **Concurrency:** Multiple tasks making overlapping progress in time (e.g., an async HTTP server interleaving 10,000 open sockets on 1–4 CPU threads, or switching tasks while waiting on disk/network).
+- **Parallelism:** Multiple tasks literally executing instructions **at the exact same instant** across multiple CPU cores (e.g., 8 OS threads crunching image pixels simultaneously).
+
+Rust supports both first-class:
+1. **OS Threads (`std::thread`)**, message channels (`mpsc`), locks (`Mutex`, `RwLock`), and atomics in the standard library.
+2. **Zero-cost `async` / `.await` (`Future` trait)** in the core language, paired with third-party executors like **Tokio** or **smol** for high-concurrency I/O.
+
+Prerequisites before continuing:
+- [Move Semantics](/docs/ownership/move-semantics)
+- [Borrowing Rules](/docs/ownership/borrowing-rules)
+
+---
+
+## Conceptual Explanation
+
+### How Ownership Prevents Data Races at Compile Time
+
+A **data race** occurs only when **all three** conditions happen together:
+1. Two or more threads access the same memory location concurrently.
+2. At least one access is a **write**.
+3. There is **no synchronization** ordering those accesses.
+
+Look at Rust's borrowing rule again: *Either any number of shared `&T` readers OR one exclusive `&mut T` writer.* Combined with `Send` and `Sync` marker traits, Rust makes satisfying conditions (1) and (2) without (3) **impossible in safe Rust**!
 
 ```rust
+// Rust 2021
 use std::thread;
 
 fn main() {
-    let handle = thread::spawn(|| 21 * 2);
-    println!("Result from thread: {}", handle.join().unwrap());
+    let inputs = vec![10, 20, 30, 40];
+
+    // Moving ownership of `inputs` into the worker thread guarantees `main`
+    // cannot read or free `inputs` concurrently while the thread runs!
+    let handle = thread::spawn(move || {
+        let sum: i32 = inputs.iter().sum();
+        println!("worker computed sum = {sum}");
+        sum
+    });
+
+    // Main thread continues independent work concurrently here...
+    let worker_sum = handle.join().expect("worker thread panicked");
+    println!("main received worker_sum = {worker_sum}");
 }
 ```
 
 ### Expected Output
 
 ```text
-Result from thread: 42
+worker computed sum = 100
+main received worker_sum = 100
 ```
 
-## Key Takeaways
+*(Scheduling note: If `main` also printed before `.join()`, OS scheduling between `main` and the spawned thread is **nondeterministic**—either line could appear first! `.join()` establishes a happens-before synchronization point waiting for the child thread to exit.)*
 
-- Core primitives live in `std::thread` and `std::sync`; async runtimes like Tokio build on top of `Future`.
+---
+
+## Internal Working: What Rust Guarantees (And What It Doesn't)
+
+1. **Compiled Away at Zero Runtime Overhead (`Send` / `Sync`):**
+   Checking whether data can cross threads happens **purely during type checking**. Once compiled, `thread::spawn` creates native OS threads (`pthread` on Unix, Win32 threads on Windows) with no global interpreter lock (GIL) and no garbage collector stop-the-world pauses!
+2. **Data Races vs. Race Conditions & Deadlocks:**
+   - **Data races (UB):** Prevented 100% in safe Rust!
+   - **Logical race conditions** (two threads incrementing in unexpected order without semantic coordination) and **deadlocks** (Thread A waiting on B while B waits on A) are **still possible** in safe Rust because they don't violate memory safety—always test and design synchronization boundaries cleanly.
+
+---
+
+## Visual Explanation: Thread Spawn & Synchronization Join
+
+Inspect how spawning moves owned payloads cleanly onto an OS thread timeline and synchronizes at `.join()`:
+
+<ConcurrencyDiagram kind="thread-join" />
+
+---
+
+## Choosing Your Concurrency Tool in Rust
+
+| Workload Type | Recommended Mechanism | Why |
+|---|---|---|
+| CPU-bound multi-core work | `std::thread` or `rayon` (`par_iter`) | Scales straight across hardware CPU cores with minimal overhead |
+| Pipeline / actor communication | `std::sync::mpsc` or `crossbeam-channel` | Transfers ownership (`send(val)`) instead of sharing locks |
+| Shared mutable cache / counters | `Arc<Mutex<T>>`, `Arc<RwLock<T>>`, `Atomics` | Serializes mutations cleanly when data cannot be partitioned |
+| High-concurrency network / I/O (`10k+` sockets) | `async` / `.await` + `tokio` | Multiplexes thousands of sleeping tasks onto a small OS thread pool |
+
+---
+
+## Common Mistakes
+
+### 1. Assuming Spawning Threads Guarantees Print / Execution Order
+
+Never write sleep hacks (`thread::sleep`) to guess when another thread finished! Use `.join()`, channels (`recv()`), barriers, or atomics so synchronization is deterministic regardless of CPU load.
+
+### 2. Forgetting `move` on Spawned Thread Closures (`E0373`)
+
+`thread::spawn(|| println!("{x}"))` fails because the spawned thread might outlive the function frame where `x` lives. Either `move` ownership in, wrap shared read-only state in `Arc<T>`, or use [`std::thread::scope`](/docs/concurrency/threads) when borrowing stack variables temporarily!
+
+---
+
+## Practical Applications
+
+- **Zero-GIL parallel data processing:** Indexing logs, audio synthesis, video encoding, and data pipelines saturate all CPU cores safely.
+- **High-throughput network services:** Databases, proxies (`Pingora`), and telemetry collectors combine predictable tail latency with memory safety.
+
+---
+
+## Exercises
+
+1. Spawn two threads computing the sum of `[1..=50]` and `[51..=100]` concurrently, returning both sums through `JoinHandle::join()` to print `5050` in `main`.
+2. Intentionally remove `move` from a `thread::spawn(|| println!("{vec:?}"))` call to read `rustc`'s exact `E0373` explanation.
+
+<KnowledgeCheck
+  question="What guarantees prevent memory data races across threads in safe Rust?"
+  options={[
+    "A runtime Global Interpreter Lock (GIL) pauses other threads automatically",
+    "Ownership, exclusive `&mut` borrowing rules, and the `Send`/`Sync` compile-time marker traits ensure no value is simultaneously read and mutated without synchronization",
+    "Rust forbids multiple threads from ever accessing heap memory",
+    "All shared variables are silently cloned on every thread switch"
+  ]}
+  answer={1}
+  explanation="Safe Rust has no GIL and allows zero-copy multi-threading. The compiler uses ownership (`move` / `Send`) and exclusive mutability (`Sync` + `Mutex` / atomics) to reject unsynchronized shared writes before compilation finishes."
+  conceptLink="/docs/concurrency/threads"
+  conceptLabel="Next: OS Threads & Scoped Threads"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "Concurrency overlaps tasks in time; parallelism executes tasks simultaneously across CPU cores.",
+    "Safe Rust eliminates memory data races statically at compile time via ownership, `Send`, and `Sync`.",
+    "OS thread scheduling order is nondeterministic; use `.join()`, channels, or locks to establish happens-before synchronization.",
+    "Logical race conditions and deadlocks remain possible—keep shared state minimal and prefer message passing where natural."
+  ]}
+/>
+
+**Next:** [OS Threads](/docs/concurrency/threads) · [Message Passing (`mpsc`)](/docs/concurrency/message-passing) · **Reference:** [The Rust Book Ch. 16](https://doc.rust-lang.org/book/ch16-00-concurrency.html)

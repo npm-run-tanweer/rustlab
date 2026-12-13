@@ -1,28 +1,179 @@
 # Macros
 
-Declarative macros (`macro_rules!`) generate Rust syntax at compile time, enabling variadic utilities like `vec!` and `println!`.
+Rust functions are strongly typed: a function takes a fixed number of typed parameters and executes at **runtime**. Yet you have used **`println!`**, **`vec!`**, **`#[derive(Debug)]`**, and **`matches!`**—taking variable numbers of arguments, arbitrary types, or transforming struct definitions automatically!
+
+Those `!` and `#[...]` constructs are **macros**: compile-time code generators that expand directly into Rust syntax trees **before** type checking and borrow checking ever run.
+
+## Introduction: Functions vs. Metaprogramming Macros
+
+| Capability | Regular Functions `fn` | Macros `name!(...)` / `#[attr]` |
+|---|---|---|
+| Arguments | Fixed count & static types | Variable count (`vec![1, 2, 3]`) and syntax fragments (`expr`, `ty`, `ident`) |
+| Execution time | Runtime (when called) | **Compile time** (expanded into AST before type check) |
+| Implementation | Compiled to machine instructions | Produces Rust code checked identically to hand-written code |
+| Complexity / cost | Zero cognitive surprise | Slightly harder to read/debug errors if overused |
+
+Rust provides two broad macro families:
+1. **Declarative macros (`macro_rules!`):** Pattern-match syntax trees and substitute templates cleanly inside your crate.
+2. **Procedural macros (`#[derive]`, `#[attribute]`, `fn_like!`):** Rust programs running in a separate proc-macro crate that inspect and rewrite `TokenStream`s programmatically (powering `serde`, `tokio::main`, `clap`, and `thiserror`).
+
+Prerequisites before continuing:
+- [Pattern Matching](/docs/data-structures/pattern-matching)
+- [Traits](/docs/generics-traits/traits)
+
+---
+
+## Conceptual Explanation
+
+### Writing Declarative `macro_rules!` Macros
 
 ```rust
-macro_rules! pair_vec {
-    ($($x:expr),* $(,)?) => {{
-        let mut v = Vec::new();
-        $(v.push($x);)*
-        v
+// Rust 2021
+// Macro matching key-value pairs into a HashMap in one expression:
+macro_rules! map_of {
+    // Base / trailing comma flexible repetition: `$( ... ),*`
+    ( $( $key:expr => $val:expr ),* $(,)? ) => {{
+        let mut map = std::collections::HashMap::new();
+        $(
+            map.insert($key, $val);
+        )*
+        map
     }};
 }
 
+// Multiple arms ordered top-to-bottom (just like `match`!)
+macro_rules! log_kv {
+    ($label:literal : $val:expr) => {
+        println!("[{}] = {:?}", $label, $val);
+    };
+    ($val:expr) => {
+        println!("[value] = {:?}", $val);
+    };
+}
+
 fn main() {
-    let items = pair_vec![10, 20, 30];
-    println!("{items:?}");
+    let ports = map_of! {
+        "http" => 80,
+        "https" => 443,
+        "ssh" => 22,
+    };
+    log_kv!("ports": ports);
+    log_kv!(40 + 2);
 }
 ```
 
 ### Expected Output
 
 ```text
-[10, 20, 30]
+["ports"] = {"ssh": 22, "http": 80, "https": 443}
+[value] = 42
 ```
 
-## Key Takeaways
+### Common Fragment Specifiers in `macro_rules!`
 
-- Macros expand hygienically before type checking.
+- `$x:expr` — any Rust expression (`2 + 2`, `foo()`)
+- `$i:ident` — an identifier (`my_var`, `Point`)
+- `$t:ty` — a type (`Vec<String>`, `u32`)
+- `$p:pat` — a pattern (`Some(x)`)
+- `$l:literal` — a literal (`42`, `"hi"`)
+- `$b:block` — a `{ ... }` block
+- `$tt:tt` — any single token tree (most flexible for forwarding!)
+
+Repetition quantifiers:
+- `$( ... )*` — zero or more repetitions
+- `$( ... )+` — one or more repetitions
+- `$( ... )?` — zero or one (optional, great for trailing commas `$(,)?`!)
+
+---
+
+## Internal Working: Token Trees, Expansion Order, and Hygiene
+
+1. **Where Macros Run in the Compiler Pipeline:**
+   `Source -> Lexer -> Parser (TokenTrees) -> Macro Expansion -> Name Resolution -> Type Check -> Borrow Check`.
+   Because macro output goes through full type checking and borrow checking afterward, **a macro can NEVER violate Rust's memory safety rules**!
+2. **Macro Hygiene (No Accidental Variable Shadowing!):**
+   Notice `map_of!` creates `let mut map = ...;` inside `{{ ... }}`. Even if a caller passed an expression referencing *their own* local variable named `map`, **`macro_rules!` hygiene keeps local variables inside the macro invisible to caller code** unless explicitly passed in as an `$ident`!
+3. **Procedural Macros (`#[derive(...)]`, `#[tokio::main]`):**
+   Proc macros receive raw `proc_macro::TokenStream` (usually parsed via crates `syn` + `quote`), inspect structs/enums/fields, and return a generated `TokenStream` (for example, `#[derive(Debug)]` auto-generates `impl Debug for YourStruct`).
+
+---
+
+## Visual Explanation: Compile-Time Expansion Pipeline
+
+See exactly where declarative and procedural macros expand relative to parsing, type checking, and borrow checking:
+
+<CompilationPipeline step="macros" />
+
+---
+
+## Common Mistakes
+
+### 1. Double-Evaluating `$x:expr` Multiple Times Inside Macro Body!
+
+<CodeComparison
+  leftTitle="Bug: Evaluates $val Twice (Side-Effect Trap)"
+  leftStatus="error"
+  leftCode={`macro_rules! print_and_double {
+    ($val:expr) => {{
+        println!("val = {}", $val);
+        $val + $val // If caller passes \`next_id()\`, next_id() runs THREE times!
+    }};
+}`}
+  rightTitle="Fixed: Bind $val to a Local Variable Once"
+  rightStatus="ok"
+  rightCode={`macro_rules! print_and_double {
+    ($val:expr) => {{
+        let v = $val; // Evaluates caller expression ONCE!
+        println!("val = {v}");
+        v + v
+    }};
+}`}
+  caption="Evaluate `$expr` arguments once into a `let` binding so side-effecting expressions (`pop()`, `next()`) don't re-run unexpectedly."
+/>
+
+### 2. Writing Macros Where Generics or Traits Work Better
+
+Before writing a macro, ask: *Can a generic function or trait solve this?* Regular functions give better IDE autocomplete, cleaner error messages, and smaller compile artifacts. Reserve macros for **variadic syntax**, **generating boilerplate `impl`s across unrelated primitive types**, or **`#[derive]` codegen**.
+
+---
+
+## Practical Applications
+
+- **Zero-boilerplate numeric trait impls:** Implementing `Add` / `From` cleanly across `[i8, i16, i32, i64, u8, ...]` with a 6-line `macro_rules!`.
+- **Compile-time checked DSLs & derives:** `#[derive(Serialize, Deserialize)]` (`serde`), `#[derive(Parser)]` (`clap`), `sqlx::query!` verifying SQL syntax at compile time!
+
+---
+
+## Exercises
+
+1. Write a `macro_rules! impl_zero` that takes a list of integer types (`u8, u16, u32, i32`) and generates a `trait Zero { fn zero() -> Self; }` implementation for each type automatically.
+2. Add trailing-comma support `$(,)?` to a variadic `sum_all!` macro that folds any non-empty comma-separated expressions into one sum.
+
+<KnowledgeCheck
+  question="When does a Rust `macro_rules!` macro expand, and are its outputs checked by the borrow checker?"
+  options={[
+    "It runs dynamically at runtime and skips borrow checking",
+    "It expands into Rust syntax tokens during compilation before type checking, so its generated code is fully type-checked and borrow-checked",
+    "It bypasses type checking so macros can safely write `unsafe` code silently",
+    "Only `#[derive]` macros run at compile time; `macro_rules!` runs like a Python eval"
+  ]}
+  answer={1}
+  explanation="Macros are pure compile-time syntax expansions. Everything produced by `macro_rules!` (or procedural macros) still passes through Rust's name resolution, type checker, and borrow checker."
+  conceptLink="/docs/advanced-rust/unsafe"
+  conceptLabel="Next: Unsafe Rust"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "Declarative macros (`macro_rules!`) match syntax fragments (`$expr`, `$ty`, `$ident`) and expand into Rust ASTs at compile time.",
+    "Macro hygiene prevents macro-local variables from accidentally colliding with caller variables.",
+    "Always bind `$expr` inputs once to avoid evaluating side-effecting arguments multiple times.",
+    "Prefer normal functions/generics/traits first; use macros for variadic arguments, DSLs, and repetitive trait generation."
+  ]}
+/>
+
+**Next:** [`Unsafe` Rust](/docs/advanced-rust/unsafe) · [Compilation Pipeline](/docs/systems-programming/zero-cost) · **Reference:** [The Rust Book Ch. 19.5](https://doc.rust-lang.org/book/ch19-06-macros.html)

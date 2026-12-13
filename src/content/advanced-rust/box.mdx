@@ -1,27 +1,156 @@
 # Smart Pointers: `Box<T>`
 
-`Box<T>` allocates a single value on the heap while keeping a fixed-size pointer on the stack. Ideal for recursive types and trait objects.
+Most Rust values live directly inline on the stack (or inline inside another struct). Yet three concrete problems require putting a single value on the **heap** behind an owning pointer:
+
+1. **Recursive types** whose size cannot be known at compile time (`struct Node` containing another `Node`).
+2. **Large structs** you want to move across functions cheaply by moving only an 8-byte pointer instead of `memcpy`-ing kilobytes on the stack.
+3. **Trait objects** (`Box<dyn Draw>`) holding arbitrary concrete implementations behind one uniform pointer type.
+
+**`Box<T>`** is Rust's simplest, lowest-overhead smart pointer: **single-owned heap allocation with zero reference counting**.
+
+## Introduction: What Is `Box<T>`?
+
+A `Box<T>` stores an instance of `T` on the **heap** and keeps a single non-null, unique pointer (`8` bytes on 64-bit targets) on the stack.
+
+- Ownership works **identically** to moving any non-`Copy` value: there is always **one owner** at a time.
+- When the `Box<T>` goes out of scope, `Drop` runs `T`'s destructor **and** frees the heap allocation deterministically.
+- Because `Box<T>` implements `Deref` and `DerefMut`, you call methods on the boxed `T` directly as if it weren't boxed!
+
+Prerequisites before continuing:
+- [Stack and Heap](/docs/ownership/stack-heap)
+- [Enums](/docs/data-structures/enums)
+
+---
+
+## Conceptual Explanation
+
+### Recursive Types: Why `enum List` Needs `Box<T>`
+
+Suppose you try defining a linked list directly:
 
 ```rust
+// Error E0072: recursive type `List` has infinite size!
+enum BrokenList {
+    Cons(i32, BrokenList),
+    Nil,
+}
+```
+
+To lay out `BrokenList` on the stack, `rustc` adds up `size_of::<i32>() + size_of::<BrokenList>()` — which recurses infinitely! Wrapping the inner node in `Box<List>` inserts an **indirection** whose size is **always fixed** (one machine pointer, 8 bytes):
+
+```rust
+// Rust 2021
+#[derive(Debug)]
 enum List {
     Cons(i32, Box<List>),
     Nil,
 }
 
-fn main() {
-    let list = List::Cons(1, Box::new(List::Cons(2, Box::new(List::Nil))));
-    if let List::Cons(head, _) = list {
-        println!("head = {head}");
+use List::{Cons, Nil};
+
+fn sum_list(node: &List) -> i32 {
+    match node {
+        Cons(head, tail) => head + sum_list(tail),
+        Nil => 0,
     }
+}
+
+fn main() {
+    let list = Cons(10, Box::new(Cons(20, Box::new(Cons(30, Box::new(Nil))))));
+    println!("sum = {}", sum_list(&list));
+
+    // Boxing a plain value also lets you store heap slices cheaply:
+    let boxed_slice: Box<[i32]> = vec![1, 2, 3, 4].into_boxed_slice();
+    println!("boxed slice len = {}, ptr bytes = {}", boxed_slice.len(), std::mem::size_of_val(&boxed_slice));
 }
 ```
 
 ### Expected Output
 
 ```text
-head = 1
+sum = 60
+boxed slice len = 4, ptr bytes = 16
 ```
 
-## Key Takeaways
+Look closely at `Box<[T]>` (and `Box<str>`): unlike `Vec<T>` (`24` bytes), a boxed slice drops the `capacity` field and occupies only **`16` bytes** when you never intend to grow the collection again!
 
-- `Box<T>` has single ownership and zero reference-counting overhead.
+---
+
+## Internal Working: Stack Pointer, Heap Block, and `Box::new` Inlining
+
+1. **Exact Memory Layout:**
+   - Stack: `8` bytes (`ptr: NonNull<T>` — meaning `Option<Box<T>>` also uses **niche optimization** and stays `8` bytes!).
+   - Heap: `size_of::<T>()` bytes allocated via Rust's global allocator (`alloc::alloc`).
+   - Zero-Sized Type optimization: if `T` is zero-sized (like `Box<()>`), `Box::new(())` makes **no heap allocation at all**!
+2. **Moving a `Box<T>` Moves Only 8 Bytes:**
+   Passing a `Box<[u8; 4096]>` to another function transfers ownership of the 4 KB heap array by copying just the 8-byte stack pointer (`Box` tracks ownership at compile time, freeing memory only once when the final owner drops).
+3. **`Box::into_raw` and `Box::leak`:**
+   For FFI handoffs (`Box::into_raw` -> caller calls `Box::from_raw` later) or static configuration (`Box::leak` turning a runtime-computed `String` into `&'static str`), `Box` provides clean escape hatches.
+
+---
+
+## Visual Explanation: Stack Pointer -> Heap Allocation
+
+Inspect how `Box<T>` links a thin 8-byte stack pointer to a single heap-allocated `T` (plus `Option<Box<T>>` niche packing):
+
+<StackHeapDiagram preset="box" />
+
+And compare single-owned `Box<T>` alongside shared smart pointers:
+
+<SmartPointerDiagram kind="box" />
+
+---
+
+## Common Mistakes
+
+### 1. Reaching for `Box<T>` Everywhere Out of C++/Java Habit
+
+In Rust, values live inline by default (`Vec<Item>`, `struct Outer { inner: Inner }`). Boxing every sub-struct adds unnecessary heap allocations and hurts CPU cache locality. **Use `Box<T>` specifically for:** recursive types, `dyn Trait` objects, huge structs (> a few KB) moved frequently, or shrinking `Vec<T>` into `Box<[T]>`.
+
+### 2. Defining Recursive Types Without Indirection (`E0072`)
+
+Any recursive `struct Node { child: Option<Node> }` fails with `E0072: recursive type has infinite size`. Replace `Option<Node>` with `Option<Box<Node>>` (still just 8 bytes on the stack!).
+
+---
+
+## Practical Applications
+
+- **ASTs and expression trees:** Compilers represent `enum Expr { Add(Box<Expr>, Box<Expr>), Lit(i64) }`.
+- **Keeping `Result` error types compact:** Wrapping large error variants in `Box<LargeDetails>` prevents inflating every happy-path stack frame.
+- **Heap-allocated trait objects:** `Box<dyn std::error::Error + Send + Sync>` or `Box<dyn Future<...>>`.
+
+---
+
+## Exercises
+
+1. Define a binary tree `enum Tree<T> { Empty, Node { val: T, left: Box<Tree<T>>, right: Box<Tree<T>> } }` and write `fn depth<T>(tree: &Tree<T>) -> usize`.
+2. Verify `std::mem::size_of::<Option<Box<i32>>>()` equals `8` bytes on 64-bit targets via a tiny `main()`.
+
+<KnowledgeCheck
+  question="Why does `enum Expr { Lit(i32), Neg(Box<Expr>) }` compile cleanly whereas `enum Expr { Lit(i32), Neg(Expr) }` fails with E0072?"
+  options={[
+    "`Box` turns `Expr` into a `Copy` type",
+    "`Box<Expr>` has a fixed, known stack size (one pointer width) regardless of `Expr`'s variants, breaking the infinite recursive size cycle",
+    "`Box` disables borrow checking inside `match`",
+    "Enums cannot hold other enums unless `Rc` or `Box` converts them to `String`"
+  ]}
+  answer={1}
+  explanation="To compute `size_of::<Expr>()`, the compiler sums/maximizes field sizes. Without `Box` indirection, `Expr` would contain itself directly, leading to infinite size (`E0072`). `Box<Expr>` is always 1 pointer wide."
+  conceptLink="/docs/advanced-rust/rc"
+  conceptLabel="Next: Reference Counting (Rc<T>)"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "`Box<T>` gives single ownership over a heap-allocated `T` with zero reference-counting overhead.",
+    "Use `Box<T>` for recursive types (to break `E0072` infinite size), `Box<dyn Trait>` objects, or moving huge structs cheaply.",
+    "`Option<Box<T>>` uses pointer niche optimization and occupies just 1 pointer width.",
+    "Prefer inline stack/struct values and `Vec<T>` by default; don't box arbitrarily."
+  ]}
+/>
+
+**Next:** [`Rc<T>`](/docs/advanced-rust/rc) · [`Deref` and `Drop`](/docs/advanced-rust/deref-drop) · **Reference:** [The Rust Book Ch. 15.1](https://doc.rust-lang.org/book/ch15-01-box.html)

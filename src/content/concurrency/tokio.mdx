@@ -1,25 +1,166 @@
 # Executors and Tokio
 
-Tokio is Rust's leading async runtime, providing a work-stealing task scheduler, async networking, timers, and sync primitives.
+Rust puts the `Future` trait and `async`/`.await` syntax inside the core language—but intentionally leaves **how tasks get scheduled, woken, and hooked up to OS I/O** to library crates called **async runtimes (executors)**.
+
+**Tokio** is the industry-standard async runtime in Rust, powering web frameworks (`axum`, `tonic`), databases (`sqlx`), HTTP clients (`reqwest`), and infrastructure proxies.
+
+## Introduction: Why `std` Has No Built-In Async Runtime
+
+Keeping the executor out of `std` lets Rust scale cleanly across radically different targets:
+- Embedded microcontrollers run tiny zero-allocation `embassy` executors with no OS threads or heap.
+- CLI tools or single-threaded apps run lightweight `pollster::block_on` or `tokio::runtime::Builder::new_current_thread()`.
+- High-throughput cloud services run **Tokio's multi-threaded work-stealing scheduler**.
+
+Prerequisites before continuing:
+- [Async / Await](/docs/concurrency/async-await)
+- [Concurrent Task Execution](/docs/concurrency/task-execution)
+- [Async Channels](/docs/concurrency/async-channels)
+
+---
+
+## Conceptual Explanation
+
+### Setting Up Tokio in Cargo (`#[tokio::main]` Expansion)
+
+In `Cargo.toml`:
+```toml
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+```
+*(Production tip: For smaller binary size and faster compiles, enable only what you use—e.g., `features = ["rt-multi-thread", "macros", "net", "time", "sync"]` instead of `"full"`!)*
+
+What does `#[tokio::main]` actually do? It is a procedural macro that **generates a normal synchronous `fn main()`** booting Tokio's runtime and running your async block via `block_on(...)`!
 
 ```rust
-// With tokio in Cargo.toml:
-// #[tokio::main]
-// async fn main() {
-//     let handle = tokio::spawn(async { "task complete" });
-//     println!("{}", handle.await.unwrap());
-// }
-fn main() {
-    println!("Add tokio = {{ version = "1", features = ["full"] }} to Cargo.toml.");
+// Requires `tokio` crate in Cargo.toml:
+use tokio::sync::mpsc;
+
+// `#[tokio::main]` expands roughly to building `tokio::runtime::Runtime` + `rt.block_on(async { ... })`
+#[tokio::main]
+async fn main() {
+    let (tx, mut rx) = mpsc::channel(8);
+
+    let producer = tokio::spawn(async move {
+        for i in 1..=3 {
+            tx.send(format!("event-{i}")).await.unwrap();
+        }
+    });
+
+    while let Some(ev) = rx.recv().await {
+        println!("Tokio task received: {ev}");
+    }
+    producer.await.unwrap();
 }
 ```
 
-### Expected Output
+### Expected Output (With `tokio`)
 
 ```text
-Add `tokio = { version = "1", features = ["full"] }` to Cargo.toml.
+Tokio task received: event-1
+Tokio task received: event-2
+Tokio task received: event-3
 ```
 
-## Key Takeaways
+---
 
-- Never call blocking std I/O or hold `std::sync::Mutex` across `.await` inside Tokio tasks.
+## Internal Working: Reactor (`mio`) + Work-Stealing Executor
+
+Under the hood, Tokio coordinates two subsystems seamlessly:
+
+1. **The I/O & Timer Reactor (`mio` -> `epoll` / `kqueue` / IOCP):**
+   - When a task awaits `socket.read(&mut buf).await`, the socket returns `WouldBlock` (`Poll::Pending`), registers interest + the task's `Waker` with the OS kernel event loop (`epoll` on Linux, `kqueue` on macOS, `IOCP` on Windows), and goes dormant consuming zero CPU!
+   - When network bytes arrive in the OS kernel buffer, Tokio's driver sees the readiness event and calls **`waker.wake()`**, pushing *only that task* back onto a ready queue!
+2. **The Multi-Threaded Work-Stealing Scheduler:**
+   - By default (`new_multi_thread`), Tokio spawns one worker OS thread per logical CPU core.
+   - Each worker maintains its own local FIFO task queue (avoiding global lock contention!). When a worker runs out of local tasks, it **steals half a queue** from a busy sibling thread!
+   - Because any `.await` suspension point might migrate your task to another worker thread via work stealing, spawned tasks must implement **`Send + 'static`**.
+3. **Why Synchronous Blocking Breaks Tokio (And `spawn_blocking` Fixes It):**
+   Because Tokio only spawns ~N worker threads (say 8 on an 8-core server) to multiplex 50,000 tasks, a single task calling blocking `std::thread::sleep`, synchronous DB drivers, or a tight 500ms CPU loop **pins 1 of your 8 executor threads** until finished! Offload blocking or heavy CPU work onto Tokio's dedicated expandable blocking pool:
+
+```rust
+// Inside Tokio async context:
+let hash = tokio::task::spawn_blocking(move || {
+    // Runs safely on a dedicated blocking OS thread pool without starving async workers!
+    expensive_cpu_or_sync_io()
+})
+.await
+.unwrap();
+```
+
+---
+
+## Visual Explanation: Cooperative Async Tasks vs Blocking Starvation
+
+Compare yielding cleanly at `.await` (`Poll::Pending`) against holding an executor worker thread hostage via synchronous blocking:
+
+<CodeComparison
+  leftTitle="Starves Executor Thread: Sync Blocking in Async"
+  leftStatus="error"
+  leftCode={`async fn bad_handler() {
+    // Freezes 1 of N Tokio worker threads for 5 full seconds!
+    std::thread::sleep(std::time::Duration::from_secs(5));
+}`}
+  rightTitle="Non-Blocking: Yield via tokio::time or spawn_blocking"
+  rightStatus="ok"
+  rightCode={`async fn good_handler() {
+    // Registers timer with reactor and frees worker immediately:
+    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    // Or for CPU/sync files: tokio::task::spawn_blocking(|| ...).await
+}`}
+  caption="Rule of thumb for async Rust (Alice Ryhl): never go more than ~10–100µs between `.await` points on async worker threads."
+/>
+
+---
+
+## Common Mistakes
+
+### 1. Holding `std::sync::MutexGuard` Across `.await` (`!Send`)
+
+Holding `std::sync::Mutex` across `.await` either fails to compile (`Future cannot be sent between threads safely`) or risks deadlocking worker threads if two tasks on the *same* executor thread contend! Use scoped `{ let g = m.lock().unwrap(); ... }` blocks before `.await`, or `tokio::sync::Mutex` specifically when a lock must stay held *across* an `.await` I/O call.
+
+### 2. Assuming `tokio` Works in Single-File `rustc` Playground Without Cargo
+
+Remember `Future` and `Pin` are built into `std`/`core`, while `tokio` is an external crate managed via `Cargo.toml`!
+
+---
+
+## Practical Applications
+
+- **Production web backends & microservices:** `axum` + `tokio` + `tower` handle structured graceful shutdown (`tokio::signal::ctrl_c`), timeouts, tracing spans, and TLS streams with predictable low tail latency.
+- **CPU + I/O hybrid servers:** Tokio handles socket I/O and coordinates work via `oneshot` / `rayon` thread pools (`rayon::spawn`) for heavy compute without blocking async reactors.
+
+---
+
+## Exercises
+
+1. List the minimal Cargo feature flags needed for a small Tokio TCP echo server (`["rt-multi-thread", "macros", "net", "io-util"]`) instead of `"full"`, and observe faster compile times cleanly.
+2. Explain the difference between `tokio::runtime::Builder::new_current_thread()` (single-threaded CLI/tests) and `new_multi_thread()` (`#[tokio::main]` default).
+
+<KnowledgeCheck
+  question="Why should heavy CPU computation or synchronous blocking I/O (like `std::fs::read` on slow disks) be wrapped in `tokio::task::spawn_blocking` instead of running directly inside an `async fn`?"
+  options={[
+    "`rustc` rejects `std::fs` syntax inside `async fn`",
+    "Tokio multiplexes thousands of async tasks onto a small pool of OS worker threads; blocking inside an `async fn` stalls that worker thread and starves all other tasks scheduled on it",
+    "`spawn_blocking` converts synchronous code into `async` automatically with zero extra threads",
+    "`std::fs` is `!Send`"
+  ]}
+  answer={1}
+  explanation="Async runtimes rely on cooperative yielding at `.await` points. Calling blocking OS/CPU work directly stalls the shared executor worker thread; `spawn_blocking` moves that work cleanly onto a separate expandable OS thread pool."
+  conceptLink="/docs/cargo/commands"
+  conceptLabel="Next Module: Cargo & The Rust Ecosystem"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "Rust separates `Future`/syntax (`core`) from async runtime executors (`tokio`, `smol`, `embassy`).",
+    "Tokio pairs an OS I/O reactor (`mio`) with a work-stealing multi-threaded scheduler.",
+    "Never block async worker threads with `std::thread::sleep`, synchronous I/O, or long CPU loops—use async APIs or `tokio::task::spawn_blocking`.",
+    "Enable specific `tokio` features in `Cargo.toml` instead of `\"full\"` to keep builds lean."
+  ]}
+/>
+
+**Next Module:** [Cargo Commands](/docs/cargo/commands) · [Cargo Manifest (`Cargo.toml`)](/docs/cargo/manifest) · **Reference:** [Tokio Documentation](https://tokio.rs/tokio/tutorial)

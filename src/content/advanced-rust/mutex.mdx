@@ -1,26 +1,167 @@
 # Interior Mutability: `Mutex<T>`
 
-`Mutex<T>` provides thread-safe interior mutability by wrapping the protected data inside the lock itself.
+[`RefCell<T>`](/docs/advanced-rust/refcell) panics if accessed simultaneously from conflicting borrows and refuses to cross thread boundaries (`!Sync`). When **multiple OS threads** need shared mutable access to a counter, cache, or queue, Rust uses **`std::sync::Mutex<T>`** (*Mutual Exclusion*).
+
+Unlike C, Python, or Go—where a mutex sits alongside data by convention and developers can accidentally forget to lock before reading a variable—**Rust's `Mutex<T>` owns and wraps the data `T` directly**. You **literally cannot access `T`** at compile time without locking it!
+
+## Introduction: Data Ownership Inside a Lock
+
+Look at the signature design of `Mutex<T>`:
+- `let m = Mutex::new(data);` moves `data` *inside* the mutex.
+- Calling `m.lock()` blocks the current thread until no other thread holds the lock, then returns `LockResult<MutexGuard<'_, T>>`.
+- `MutexGuard` implements `Deref` and `DerefMut` to grant exclusive `&mut T` access—and implements **`Drop` to unlock automatically** when the guard leaves scope!
+
+Prerequisites before continuing:
+- [`Arc<T>`](/docs/advanced-rust/arc)
+- [`RefCell<T>`](/docs/advanced-rust/refcell)
+
+---
+
+## Conceptual Explanation
+
+### Shared Mutation Across Threads With `Arc<Mutex<T>>`
+
+Notice why `Mutex<T>` uses **interior mutability**: an `Arc<Mutex<T>>` only hands out `&Mutex<T>`, yet `Mutex::lock(&self)` acquires `&mut T` through its returned `MutexGuard`!
 
 ```rust
-use std::sync::Mutex;
+// Rust 2021
+use std::sync::{Arc, Mutex};
+use std::thread;
 
 fn main() {
-    let data = Mutex::new(10);
-    {
-        let mut guard = data.lock().unwrap();
-        *guard += 5;
-    } // lock automatically released when guard is dropped
-    println!("value = {}", data.lock().unwrap());
+    let counter = Arc::new(Mutex::new(0_u32));
+    let mut handles = Vec::new();
+
+    for worker_id in 0..5 {
+        let counter_ref = Arc::clone(&counter);
+        handles.push(thread::spawn(move || {
+            // Acquire lock, mutate protected integer, and release immediately!
+            let mut num = counter_ref.lock().expect("mutex poisoned");
+            *num += 1;
+            println!("worker {worker_id} updated counter to {num}");
+        })); // <-- `num: MutexGuard` drops right here, unlocking before thread exits!
+    }
+
+    for h in handles {
+        h.join().unwrap();
+    }
+
+    println!("final counter = {}", *counter.lock().unwrap());
 }
 ```
 
-### Expected Output
+### Expected Output (Thread Order May Vary)
 
 ```text
-value = 15
+worker 0 updated counter to 1
+worker 1 updated counter to 2
+worker 2 updated counter to 3
+worker 3 updated counter to 4
+worker 4 updated counter to 5
+final counter = 5
 ```
 
-## Key Takeaways
+*(Note: Just like any OS mutex, the operating system scheduler chooses which thread wakes up and acquires the lock next—exact `worker 0..4` line ordering varies across runs, while `final counter = 5` is guaranteed.)*
 
-- In Rust, a `Mutex<T>` owns the `T` it protects—you cannot access `T` without acquiring the lock.
+---
+
+## Internal Working: OS Futexes, Guard Lifetimes, and Poisoning
+
+1. **Why Unlock Can Never Be Forgotten (RAII):**
+   Because `MutexGuard<'a, T>` implements `Drop`, even if your function hits `?`, `return`, or `panic!`, the compiler deterministically releases the lock as the guard drops!
+2. **Mutex Poisoning (Why `.lock()` Returns `Result`):**
+   If Thread A panics *while holding a `MutexGuard`*, `T` might be left halfway mutated in an inconsistent invariant state! As Thread A unwinds, `MutexGuard::drop` flags the `Mutex` as **poisoned**. Subsequent `.lock()` calls on other threads return `Err(PoisonError)` instead of silently reading corrupted partial state.
+   - Standard reaction in most apps: `.lock().expect("lock poisoned")` (propagating failure cleanly).
+   - Recovery reaction if safe: `err.into_inner()` inspects and repairs the state explicitly.
+3. **Why Rust Can Still Deadlock:**
+   While Rust eliminates **data races** completely at compile time, safe Rust **cannot statically prevent deadlocks** (for example, calling `m.lock()` twice on the same thread without dropping the first guard, or Thread 1 locking `A -> B` while Thread 2 locks `B -> A`)! Keep lock critical sections tiny and drop guards promptly.
+
+---
+
+## Visual Explanation: Ownership Boundary & `Arc<Mutex<T>>`
+
+Inspect how `Arc` coordinates shared handles while `Mutex` serializes exclusive `&mut T` access via `MutexGuard`:
+
+<ConcurrencyDiagram kind="arc-mutex" />
+
+---
+
+## Choosing Between `Mutex<T>`, `RwLock<T>`, and Atomics
+
+| Primitive | Best For | Read Concurrency | Overhead |
+|---|---|---|---|
+| `AtomicU64` / `AtomicBool` | Single counters, flags, sequence IDs | Lock-free | Lowest (CPU atomic op) |
+| `Mutex<T>` | Frequent writes or quick small updates | Exclusive (1 thread at a time) | Fast OS futex uncontended |
+| `RwLock<T>` | Heavy read-mostly config/caches (`99%` reads, `1%` writes) | Many concurrent readers OR 1 writer | Slightly higher metadata / writer-starvation risk |
+
+---
+
+## Common Mistakes
+
+### 1. Holding a `MutexGuard` Across an `.await` or Blocking Call (or Locking Twice!)
+
+<CodeComparison
+  leftTitle="Deadlock Bug: Holding First Guard While Re-Locking"
+  leftStatus="error"
+  leftCode={`let m = Mutex::new(10);
+let mut g1 = m.lock().unwrap();
+// Current thread STILL holds \`g1\`, so calling \`m.lock()\` again deadlocks forever!
+let g2 = m.lock().unwrap();
+*g1 += *g2;`}
+  rightTitle="Fixed: Scope Guards Tightly"
+  rightStatus="ok"
+  rightCode={`let m = Mutex::new(10);
+let snapshot = {
+    let g1 = m.lock().unwrap();
+    *g1
+}; // \`g1\` unlocks immediately here!
+*m.lock().unwrap() += snapshot;`}
+  caption="Always drop a `MutexGuard` (via inner `{}` or `drop(guard)`) as soon as you finish reading or writing `T`."
+/>
+
+### 2. Ignoring `std::sync::Mutex` Lock Scope in `async` Code
+
+Holding a `std::sync::MutexGuard` across an `.await` point in async code triggers `!Send` errors (or blocks executor worker threads). Clone/extract data inside a synchronous `{ let mut g = m.lock()...; }` block before `.await`, or use `tokio::sync::Mutex` only when locking *must* span an `.await`.
+
+---
+
+## Practical Applications
+
+- **Shared thread-pool work queues / metrics registries:** Multiple worker threads draining shared job buffers cleanly with `Arc<Mutex<VecDeque<Job>>>`.
+- **Cache or state updates:** Grouping invariants into one `struct CacheState` inside a single `Mutex<CacheState>` guarantees multi-field updates stay atomic relative to readers.
+
+---
+
+## Exercises
+
+1. Implement a shared bank balance `Arc<Mutex<Vec<i32>>>` updated by 4 threads each appending their ID, then print the sorted vector after `.join()`.
+2. Practice avoiding lock poisoning or deadlock: copy a `String` out of `Mutex<String>` inside a tight `{ ... }` block so the lock is released before running a slow `thread::sleep`.
+
+<KnowledgeCheck
+  question="What happens automatically when `let guard = my_mutex.lock().unwrap();` leaves scope (including during an early return via `?`)?"
+  options={[
+    "The mutex leaks locked permanently unless `my_mutex.unlock()` is called",
+    "`MutexGuard::drop` runs automatically and unlocks the mutex",
+    "The underlying `T` value inside the mutex is deallocated",
+    "The mutex becomes permanently poisoned"
+  ]}
+  answer={1}
+  explanation="Rust ties lock ownership to the RAII `MutexGuard` value: exiting the scope—normally or via `?` or unwinding—runs `Drop` and unlocks the mutex automatically."
+  conceptLink="/docs/advanced-rust/deref-drop"
+  conceptLabel="Next: Deref and Drop Traits"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "`Mutex<T>` owns the data `T` it protects—you cannot read or write `T` without acquiring a `MutexGuard`.",
+    "Pair `Arc<Mutex<T>>` for shared mutable state across multiple threads.",
+    "Locks release automatically when `MutexGuard` drops; keep guard scopes as short as possible to avoid contention and deadlocks.",
+    "Use `Mutex` poisoning (`Result`) to detect if another thread panicked mid-mutation."
+  ]}
+/>
+
+**Next:** [`Deref` and `Drop`](/docs/advanced-rust/deref-drop) · [Shared-State Concurrency](/docs/concurrency/shared-state) · **Reference:** [The Rust Book Ch. 16.3](https://doc.rust-lang.org/book/ch16-03-shared-state.html)

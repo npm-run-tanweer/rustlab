@@ -1,24 +1,158 @@
-# Returning Trait Types
+# Returning Trait Types (`-> impl Trait`)
 
-`-> impl Trait` returns an unnameable concrete type implementing a trait—ideal for closures and iterators.
+Try naming the exact concrete type returned by `(0..100).filter(|n| n % 2 == 0).map(|n| n * n)`: it is a deeply nested `Map<Filter<RangeInclusive<i32>, [closure@...]>...>` containing **unnameable compiler-generated closure types**!
+
+If you had to spell that concrete return type out in a function signature, writing helper functions returning iterators or closures would be impossible. Rust solves this cleanly with **Return Position `impl Trait` (`RPIT`)**: `-> impl Iterator<Item = i32>`.
+
+## Introduction: Existential / Opaque Return Types
+
+When a function signature ends with `-> impl SomeTrait`:
+- The **author** knows the single concrete type returned inside the function body.
+- The **caller** sees *only* the guaranteed trait capability (`SomeTrait`), **cannot rely on private implementation fields**, and pays **zero heap allocation or vtable dispatch cost**!
+
+Prerequisites before continuing:
+- [Trait Bounds](/docs/generics-traits/trait-bounds)
+- [Iterators](/docs/advanced-rust/iterators)
+
+---
+
+## Conceptual Explanation
+
+### Returning Unnameable Iterators and Closures
 
 ```rust
-fn even_numbers(limit: u32) -> impl Iterator<Item = u32> {
-    (0..=limit).filter(|n| n % 2 == 0)
+// Rust 2021
+fn even_squares(limit: u32) -> impl Iterator<Item = u32> {
+    (0..=limit)
+        .filter(|n| n % 2 == 0)
+        .map(|n| n * n)
+}
+
+fn make_adder(delta: i32) -> impl Fn(i32) -> i32 {
+    move |x| x + delta
 }
 
 fn main() {
-    let evens: Vec<u32> = even_numbers(8).collect();
-    println!("{evens:?}");
+    let items: Vec<u32> = even_squares(8).collect();
+    println!("even squares = {items:?}");
+
+    let add_ten = make_adder(10);
+    println!("add_ten(32) = {}", add_ten(32));
 }
 ```
 
 ### Expected Output
 
 ```text
-[0, 2, 4, 6, 8]
+even squares = [0, 4, 16, 36, 64]
+add_ten(32) = 42
 ```
 
-## Key Takeaways
+Notice there is **no `Box::new(...)`** anywhere in `even_squares` or `make_adder`! Everything stays flat on the stack and inlines cleanly through LLVM.
 
-- `-> impl Trait` still requires all return paths to return the exact same concrete underlying type.
+### Returning `-> impl Trait` in Trait Methods (Rust 1.75+)
+
+Starting in **Rust 1.75**, you can even write `fn items(&self) -> impl Iterator<Item = &str>;` directly inside `trait` definitions (useful for zero-allocation async/iterator traits when dynamic `dyn Trait` compatibility isn't required).
+
+---
+
+## Internal Working: Opaque Type Inference vs Generic Parameters
+
+Critically, **`impl Trait` in return position is NOT the same thing as a caller-chosen generic `<T>`**!
+
+1. **Argument Generic `<T: Trait>`:** The **caller** picks `T` (`fn f<T: Display>(x: T)`).
+2. **Return Position `-> impl Trait`:** The **callee (function body)** picks **one hidden concrete type**, and the caller must accept whatever concrete type the callee returns!
+3. **Why Returning Different Types in `if`/`else` Fails (`E0308`):**
+   Even though `-> impl Iterator` hides the concrete type from callers, `rustc` **still monomorphizes and computes its exact stack layout size** at compile time! Therefore, **every `return` path inside `-> impl Trait` MUST have the exact same concrete underlying type**.
+4. **Lifetime Capture Rule (Edition 2021 vs 2024):**
+   In Rust 2021, `-> impl Trait` only captures lifetimes mentioned explicitly via `+ 'a` (or `'a` in `impl Trait + use<'a>` introduced in Rust 1.82 / default in Edition 2024!). If you return an iterator borrowing `&[i32]` in Rust 2021, write `fn iter_slice(s: &[i32]) -> impl Iterator<Item = &i32> + '_` (or `+ use<'_>`).
+
+---
+
+## Visual Explanation: Static Opaque Return vs Dynamic `Box<dyn Trait>`
+
+Compare `-> impl Trait` (single hidden concrete type, zero allocation, static dispatch) against `-> Box<dyn Trait>` (multiple concrete types via heap + vtable):
+
+<CodeComparison
+  leftTitle="Fails: Two Different Types in -> impl Trait (E0308)"
+  leftStatus="error"
+  leftCode={`fn make_iter(reverse: bool) -> impl Iterator<Item = i32> {
+    if reverse {
+        (0..5).rev() // Concrete type: Rev<Range<i32>>
+    } else {
+        0..5         // E0308: mismatched types (Range<i32> != Rev<Range<i32>>)
+    }
+}`}
+  rightTitle="Fixed With Either Enum (Static) or Box<dyn> (Dynamic)"
+  rightStatus="ok"
+  rightCode={`fn make_iter(reverse: bool) -> Box<dyn Iterator<Item = i32>> {
+    if reverse {
+        Box::new((0..5).rev())
+    } else {
+        Box::new(0..5) // Works! Both erase behind Box<dyn Iterator>
+    }
+}`}
+  caption="When conditional branches return genuinely different concrete types, erase them with `Box<dyn Trait>` (or wrap in an enum)."
+/>
+
+---
+
+## Common Mistakes
+
+### 1. Forgetting `'_` Lifetime Capture When Borrowing Input Slices in Rust 2021 (`E0700`)
+
+```rust
+// Rust 2021:
+fn non_empty<'a>(lines: &'a [&str]) -> impl Iterator<Item = &&'a str> + 'a {
+    lines.iter().filter(|s| !s.is_empty())
+}
+```
+
+If you omit `+ 'a` (or `+ '_`) on Rust 2021, `rustc` warns or errors that hidden type captures `'a`. (In Rust 2024 edition, `-> impl Trait` automatically captures all in-scope lifetimes by default unless narrowed with `+ use<...>`.)
+
+### 2. Returning Two Different Concrete Structs From `if / else`
+
+Remember: callers can only hold one concrete stack size for `-> impl Summary`! If your function conditionally returns `Article` OR `Tweet`, wrap both in an `enum` implementing `Summary`, or return `Box<dyn Summary>`.
+
+---
+
+## Practical Applications
+
+- **Zero-allocation library iterators & streams:** Returning `-> impl Iterator<Item = Token>` hides internal parser combinator types so you can refactor internals later without breaking semver!
+- **Returning closures from factories:** `make_validator(...) -> impl Fn(&str) -> bool` requires no `Box::new` heap allocation.
+
+---
+
+## Exercises
+
+1. Write `fn ascii_words(text: &str) -> impl Iterator<Item = &str> + '_` that yields non-empty ASCII alphabetic words using `.split_whitespace().filter(...)`.
+2. Verify why replacing `if cond { vec![1].into_iter() } else { std::iter::once(1) }` inside `-> impl Iterator` fails to compile, then fix it using `Box<dyn Iterator<Item = i32>>`.
+
+<KnowledgeCheck
+  question="Why does `fn choose(flag: bool) -> impl Summary { if flag { Article::new() } else { Tweet::new() } }` fail to compile?"
+  options={[
+    "`impl Trait` can only be used in function parameters, not return types",
+    "`-> impl Summary` still compiles to one single concrete return type determined at compile time, so returning two distinct structs (`Article` and `Tweet`) triggers `E0308`",
+    "`Summary` must derive `Copy` to be returned",
+    "`if/else` cannot return traits"
+  ]}
+  answer={1}
+  explanation="Return-position `impl Trait` is an opaque concrete type, not runtime polymorphism. Every return branch must evaluate to the identical underlying concrete type; use `Box<dyn Summary>` or an enum wrapper for mixed return types."
+  conceptLink="/docs/generics-traits/trait-objects"
+  conceptLabel="Next: Trait Objects (dyn Trait)"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "`-> impl Trait` hides the exact concrete return type behind a trait contract with zero heap allocation or dynamic dispatch.",
+    "Ideal for returning complex iterator chains and closures without `Box` overhead.",
+    "Every return path inside `-> impl Trait` must return the exact same concrete underlying type.",
+    "Use `Box<dyn Trait>` when runtime conditions genuinely choose between different concrete types."
+  ]}
+/>
+
+**Next:** [Trait Objects (`dyn Trait`)](/docs/generics-traits/trait-objects) · [Closures](/docs/advanced-rust/closures) · **Reference:** [The Rust Book Ch. 10.2](https://doc.rust-lang.org/book/ch10-02-traits.html#returning-types-that-implement-traits)

@@ -1,25 +1,171 @@
-# OS Threads
+# OS Threads and Scoped Threads
 
-`std::thread::spawn` creates a native operating system thread and returns a `JoinHandle<T>`.
+Rust uses a **1:1 threading model** in `std::thread`: every `thread::spawn` asks the operating system kernel directly for a real OS thread (zero green-thread scheduler runtime bundled into every binary).
+
+## Introduction: `thread::spawn`, `JoinHandle`, and `thread::scope`
+
+When `main()` returns in Rust, **the entire OS process exits immediately**, terminating any still-running background threads! Calling **`.join()`** on a `JoinHandle<T>` blocks the caller until that thread finishes and extracts its return value `Result<T, Box<dyn Any + Send>>`.
+
+Prerequisites before continuing:
+- [Concurrency Fundamentals](/docs/concurrency/fundamentals)
+- [Closures](/docs/advanced-rust/closures)
+
+---
+
+## Conceptual Explanation
+
+### 1. Standard Detached / Owned Threads (`thread::spawn`)
 
 ```rust
+// Rust 2021
 use std::thread;
+use std::time::Duration;
 
 fn main() {
-    let items = vec![1, 2, 3];
-    let handle = thread::spawn(move || {
-        println!("Thread owns items: {items:?}");
-    });
-    handle.join().unwrap();
+    let payload = vec![10, 20, 30];
+
+    // `thread::Builder` lets you name threads (great in panic logs & profilers!)
+    let handle = thread::Builder::new()
+        .name(String::from("sum-worker"))
+        .spawn(move || {
+            thread::sleep(Duration::from_millis(5));
+            let total: i32 = payload.iter().sum();
+            println!("[worker] computed total = {total}");
+            total
+        })
+        .expect("failed to spawn OS thread");
+
+    // Wait for worker completion and handle potential panic cleanly
+    match handle.join() {
+        Ok(total) => println!("[main] worker returned {total}"),
+        Err(_) => eprintln!("[main] worker thread panicked!"),
+    }
 }
 ```
 
 ### Expected Output
 
 ```text
-Thread owns items: [1, 2, 3]
+[worker] computed total = 60
+[main] worker returned 60
 ```
 
-## Key Takeaways
+### 2. Borrowing Stack Variables Safely With `std::thread::scope` (Rust 1.63+)
 
-- Use `move` closures so spawned threads own captured data rather than dangling across stack frames.
+What if `main` owns a huge 50 MB array and wants 4 worker threads to **read slices of it directly without cloning or wrapping in `Arc`**?
+
+Plain `thread::spawn` requires `'static` (because `rustc` doesn't know if `main` will `.join()` before dropping locals!). **`std::thread::scope`** guarantees **all scoped threads are automatically joined before `scope(...)` returns**, safely letting workers borrow local stack variables directly!
+
+```rust
+// Rust 2021 (Rust 1.63+)
+use std::thread;
+
+fn main() {
+    let numbers = vec![2, 4, 6, 8, 10, 12];
+    let (left, right) = numbers.split_at(3);
+
+    let (sum_l, sum_r) = thread::scope(|s| {
+        // Notice NO `move` ownership transfer or `Arc` needed!
+        let h1 = s.spawn(|| left.iter().sum::<i32>());
+        let h2 = s.spawn(|| right.iter().sum::<i32>());
+        (h1.join().unwrap(), h2.join().unwrap())
+    }); // All scoped threads are guaranteed finished before `numbers` can ever drop!
+
+    println!("left={sum_l}, right={sum_r}, combined={}", sum_l + sum_r);
+}
+```
+
+### Expected Output
+
+```text
+left=12, right=30, combined=42
+```
+
+---
+
+## Internal Working: `'static` Requirement vs Scoped Lifetimes
+
+1. **Why `thread::spawn` Requires `F: Send + 'static`:**
+   Nothing in Rust's type system forces a caller to call `handle.join()` (`std::mem::forget(handle)` or early return lets `main` continue while the thread still runs!). Therefore `rustc` must assume a spawned OS thread could outlive the function frame that spawned it—requiring every captured value to be `'static` (owned data, `Arc`, or `'static` references).
+2. **How `thread::scope` Lifts `'static`:**
+   `thread::scope<'env, F, R>` ties spawned closures to `'scope`, where `'env` outlives `'scope`. At the end of `thread::scope(...)`, the library loops internally and **joins every unjoined scoped thread** (even if the user forgot `.join()` or panicked!), restoring 100% stack safety!
+3. **Thread Panics Are Contained:**
+   If a spawned thread calls `panic!`, its stack unwinds cleanly without crashing sibling threads, and `.join()` returns `Err(...)`.
+
+---
+
+## Visual Explanation: Thread Lifecycle & Scoped Join Barrier
+
+Compare `thread::spawn` (detached `'static` lifetime) with `thread::scope` (guaranteed join barrier before stack variables drop):
+
+<ConcurrencyDiagram kind="thread-join" />
+
+---
+
+## Common Mistakes
+
+### 1. Borrowing Local Variables Inside `thread::spawn` (`E0373` / `E0597`)
+
+<CodeComparison
+  leftTitle="Error: Borrowing Local Data in thread::spawn"
+  leftStatus="error"
+  leftCode={`let v = vec![1, 2, 3];
+let h = thread::spawn(|| println!("{v:?}"));
+// E0373: closure may outlive current function, but borrows \`v\`!
+h.join().unwrap();`}
+  rightTitle="Fixed: Use move, Arc, or thread::scope"
+  rightStatus="ok"
+  rightCode={`let v = vec![1, 2, 3];
+thread::scope(|s| {
+    s.spawn(|| println!("borrowed safely: {v:?}"));
+});
+println!("still owned in main: {v:?}");`}
+  caption="When borrowing local data into short-lived worker threads, `std::thread::scope` avoids `Arc` and `.clone()` entirely."
+/>
+
+### 2. Spawning Thousands of OS Threads for Tiny I/O Tasks
+
+Each OS thread allocates kernel structures and ~2 MB virtual stack space. For 10 CPU tasks across cores, OS threads (or `rayon`) are ideal; for 50,000 idle network connections, use [`async` / Tokio](/docs/concurrency/tokio).
+
+---
+
+## Practical Applications
+
+- **Parallel divide-and-conquer:** Splitting an image or array via `.chunks(n)` inside `thread::scope` so every CPU core mutates disjoint `&mut [u8]` chunks simultaneously (`chunks_mut`) with zero locks!
+- **Named background monitoring threads:** `thread::Builder::new().name("metrics-flusher".into())` produces clear names in `htop`, `perf`, and panic logs.
+
+---
+
+## Exercises
+
+1. Use `std::thread::available_parallelism()` to query available logical CPU cores, then split a `mut [i32]` array across `chunks_mut` inside `thread::scope` to square every element in parallel without any `Mutex`!
+2. Spawn a named thread that panics intentionally and confirm `main` catches `handle.join().is_err()` cleanly and exits with status 0.
+
+<KnowledgeCheck
+  question="Why does `std::thread::scope` allow spawned threads to borrow local stack variables like `&numbers`, whereas `std::thread::spawn` forbids it?"
+  options={[
+    "`thread::scope` copies all borrowed variables onto a global heap cache",
+    "`thread::scope` guarantees all threads spawned within its closure finish and join before `thread::scope` returns, so local references can never dangle",
+    "`thread::scope` runs all closures sequentially on the same thread",
+    "`thread::scope` disables the borrow checker temporarily"
+  ]}
+  answer={1}
+  explanation="Because `thread::scope` blocks at its closing barrier until every spawned scoped thread exits (and joins them even if your closure panics), no reference into the enclosing frame can ever outlive `numbers`."
+  conceptLink="/docs/concurrency/message-passing"
+  conceptLabel="Next: Message Passing with Channels"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "`std::thread::spawn` launches 1:1 OS threads requiring `Send + 'static`; always `.join()` before `main` exits unless detaching intentionally.",
+    "Use `std::thread::scope` to borrow local stack data cleanly across worker threads without `Arc` or cloning.",
+    "If a child thread panics, unwinding contains the failure and `handle.join()` returns `Err`.",
+    "Use `thread::Builder` to name worker threads for easier debugging and profiling."
+  ]}
+/>
+
+**Next:** [Message Passing](/docs/concurrency/message-passing) · [Shared State](/docs/concurrency/shared-state) · **Reference:** [std::thread](https://doc.rust-lang.org/std/thread/index.html)

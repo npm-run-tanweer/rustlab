@@ -1,19 +1,53 @@
-# Mutex and Arc
+# `Mutex` and `Arc` Together
 
-Combine `Arc<Mutex<T>>` to give multiple threads shared ownership of a synchronized value.
+`Rc<RefCell<T>>` lets multiple owners mutate shared data on **one thread**. Its direct multi-threaded counterpart—one of the most recognizable idioms in all of Rust—is **`Arc<Mutex<T>>`**.
+
+## Introduction: Why `Mutex` Needs `Arc` (And Vice Versa)
+
+Think about why neither smart pointer works alone across independent spawned threads:
+- **`Mutex<T>` alone:** Only one variable can own the `Mutex<T>`, so moving it into Thread 1 prevents Thread 2 or `main` from keeping access! (`&Mutex<T>` doesn't satisfy `thread::spawn`'s `'static` bound.)
+- **`Arc<T>` alone:** Gives shared `'static` ownership across threads, **but only exposes immutable `&T`** via `Deref`!
+- **`Arc<Mutex<T>>` together:** `Arc` distributes shared ownership of the lock across threads, and `Mutex` provides thread-safe interior mutability via `.lock()`.
+
+Prerequisites before continuing:
+- [`Arc<T>`](/docs/advanced-rust/arc)
+- [`Mutex<T>`](/docs/advanced-rust/mutex)
+- [Shared State](/docs/concurrency/shared-state)
+
+---
+
+## Conceptual Explanation
+
+### Aggregating Concurrent Worker Results Into `Arc<Mutex<Vec<T>>>`
 
 ```rust
+// Rust 2021
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-fn main() {
-    let counter = Arc::new(Mutex::new(0));
-    let mut handles = Vec::new();
+#[derive(Debug)]
+struct Metrics {
+    processed: usize,
+    sum: i64,
+}
 
-    for _ in 0..4 {
-        let c = Arc::clone(&counter);
+fn main() {
+    let metrics = Arc::new(Mutex::new(Metrics {
+        processed: 0,
+        sum: 0,
+    }));
+
+    let mut handles = Vec::new();
+    for worker_id in 1..=4 {
+        let metrics_handle = Arc::clone(&metrics);
         handles.push(thread::spawn(move || {
-            *c.lock().unwrap() += 1;
+            // Do heavy computation OUTSIDE the lock first!
+            let local_partial = (worker_id * 10) as i64;
+
+            // Lock ONLY for the brief shared update, then drop guard immediately:
+            let mut guard = metrics_handle.lock().expect("metrics mutex poisoned");
+            guard.processed += 1;
+            guard.sum += local_partial;
         }));
     }
 
@@ -21,16 +55,109 @@ fn main() {
         h.join().unwrap();
     }
 
-    println!("Final counter = {}", *counter.lock().unwrap());
+    let final_stats = metrics.lock().unwrap();
+    println!("Final metrics: {final_stats:?}");
 }
 ```
 
 ### Expected Output
 
 ```text
-Final counter = 4
+Final metrics: Metrics { processed: 4, sum: 100 }
 ```
 
-## Key Takeaways
+Notice the critical engineering habit demonstrated above: **compute `local_partial` *before* acquiring `.lock()`**, then hold the lock only for the two-line struct update! Holding a lock while running slow work serializes all worker threads back into single-threaded execution.
 
-- Acquire locks in a consistent order to prevent deadlocks.
+---
+
+## Internal Working: Contention, Guard Lifetimes, and Compound Invariants
+
+Step interactively through how two threads contend on an `Arc<Mutex<T>>`, park when contended, and release automatically on `MutexGuard` drop:
+
+<ConcurrencyExplorer preset="mutex-contention" />
+
+### Why `Arc<Mutex<Metrics>>` Beats Two Separate `Arc<Mutex<usize>>` + `Arc<Mutex<i64>>`
+
+Grouping coupled fields (`processed` and `sum`) inside **one** `Mutex<Metrics>` guarantees **cross-field atomicity**: no reader can ever observe `processed == 4` alongside an incomplete `sum`! Furthermore, one lock acquisition removes any risk of two-lock deadlock between `processed` and `sum`.
+
+---
+
+## Avoiding Unnecessary `Arc<Mutex<T>>` Overuse
+
+<CodeComparison
+  leftTitle="Contended: Locking Inside Every Loop Iteration"
+  leftStatus="neutral"
+  leftCode={`// 4 threads fighting over ONE Mutex 1,000,000 times!
+for i in 0..250_000 {
+    *shared_vec.lock().unwrap() += i;
+}`}
+  rightTitle="Fast: Accumulate Locally, Lock Once (or Return via join())"
+  rightStatus="ok"
+  rightCode={`// Zero lock contention! Reduce locally, then merge ONCE (or return via JoinHandle):
+let local_sum: i64 = (0..250_000).sum();
+*shared_sum.lock().unwrap() += local_sum;`}
+  caption="Compute locally per thread and merge once (or return values directly from `thread::spawn`) whenever possible."
+/>
+
+---
+
+## Common Mistakes
+
+### 1. Holding a Temporary `MutexGuard` Across the Whole Match/Loop (`if let`)!
+
+Watch out for subtle Rust temporary lifetime extension!
+```rust
+// SUBTLE BUG: \`mutex.lock()\` stays alive for the ENTIRE \`if let\` / \`match\` body AND \`else\` branch!
+if let Some(item) = queue.lock().unwrap().pop() {
+    process_slowly(item); // STILL HOLDING THE LOCK while \`process_slowly\` runs!
+}
+```
+**Why?** Temporaries created inside an `if let` / `while let` / `match` scrutinee remain alive until the **end of the entire block**!  
+**Fix:** Bind `let item = { queue.lock().unwrap().pop() };` (note the `;`) before entering `if let` or `while let` so the guard drops immediately before `process_slowly(item)` executes!
+
+### 2. Forgetting `Arc::clone(&x)` Outside `move ||`
+
+Cloning outside the `thread::spawn(move || ...)` closure gives each thread its own `Arc` handle (`strong_count += 1`) while leaving the original handle intact for subsequent loop iterations.
+
+---
+
+## Practical Applications
+
+- **Connection / object pools:** Workers borrow a pooled handle (`Arc<Mutex<Vec<Conn>>>`), pop one item in a tight scope, use the connection outside the lock, and push it back afterward.
+- **Shared server caches & rate limiters:** Request handlers look up or insert into `Arc<Mutex<LruCache<Key, Val>>>` safely across worker threads.
+
+---
+
+## Exercises
+
+1. Rewrite a loop where threads push numbers into `Arc<Mutex<Vec<i32>>>` one-by-one into a batch version where each thread builds a local `Vec<i32>` and merges with `.extend(...)` under a single lock acquisition.
+2. Spot and fix the subtle `while let Some(job) = queue.lock().unwrap().pop() { work(job); }` lock-retention trap using an explicit `let next_job = ...;` block inside `loop`.
+
+<KnowledgeCheck
+  question="Look closely at `while let Some(item) = queue.lock().unwrap().pop() { slow_process(item); }`. How long is `queue`'s mutex locked?"
+  options={[
+    "Only during `.pop()`, releasing before `slow_process(item)` runs",
+    "For the ENTIRE duration of `slow_process(item)` on every iteration, blocking all other threads!",
+    "Only during the first iteration",
+    "This syntax fails to compile in Rust 2021"
+  ]}
+  answer={1}
+  explanation="The `MutexGuard` returned by `queue.lock().unwrap()` is a temporary inside the `while let` condition expression—whose lifetime extends across the entire `while let` loop body! Extract `let maybe_item = queue.lock().unwrap().pop();` into a `let` statement before checking it so the lock releases immediately."
+  conceptLink="/docs/concurrency/send-sync"
+  conceptLabel="Next: Send and Sync Marker Traits"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "`Arc<Mutex<T>>` combines cross-thread shared ownership (`Arc`) with exclusive interior mutability (`Mutex`).",
+    "Keep critical sections tiny: do heavy work outside `.lock()`, and drop `MutexGuard` promptly.",
+    "Beware `if let` / `while let` / `match` scrutinee temporaries—assign `let val = m.lock()...;` with `;` before branching so the guard drops first!",
+    "Prefer returning results via `JoinHandle` or channels over locking a shared structure on every step."
+  ]}
+/>
+
+**Next:** [`Send` and `Sync`](/docs/concurrency/send-sync) · [Atomics & Memory Ordering](/docs/concurrency/atomics) · **Reference:** [The Rust Book Ch. 16.3](https://doc.rust-lang.org/book/ch16-03-shared-state.html#sharing-a-mutext-between-multiple-threads)

@@ -1,21 +1,201 @@
 # Iterators
 
-Iterators in Rust are **lazy**—no work executes until a consuming method like `.collect()`, `.sum()`, or a `for` loop drives them.
+In C or older languages, looping over a list means maintaining manual index counters (`for (int i = 0; i < len; i++)`)—opening the door to off-by-one bugs and runtime bounds checks on every iteration.
+
+Rust's **`Iterator`** trait unifies looping over slices, vectors, ranges, files, hash maps, and custom generators behind one **lazy, memory-safe, zero-overhead abstraction**.
+
+## Introduction: The `Iterator` Trait and Laziness
+
+Every iterator implements `std::iter::Iterator`:
 
 ```rust
+pub trait Iterator {
+    type Item;
+    fn next(&mut self) -> Option<Self::Item>;
+    // Plus 70+ default adapter/consumer methods built on top of `next`!
+}
+```
+
+Two fundamental rules govern Rust iterators:
+1. **Values arrive via `Option<Self::Item>`:** `Some(item)` yields elements; `None` signals completion.
+2. **Iterators are lazy:** Creating an iterator or calling adapters does **zero work** until a consumer (`.collect()`, `.sum()`, `.for_each()`, or a `for` loop) repeatedly pulls `.next()`.
+
+Prerequisites before continuing:
+- [Associated Types](/docs/generics-traits/associated-types)
+- [Vectors](/docs/data-structures/vectors)
+
+---
+
+## Conceptual Explanation
+
+### The Three Container Iterators: `.iter()`, `.iter_mut()`, `.into_iter()`
+
+```rust
+// Rust 2021
 fn main() {
-    let nums = [1, 2, 3, 4];
-    let total: i32 = nums.iter().sum();
-    println!("sum = {total}");
+    // 1. `.iter()` borrows shared `&i32`
+    let nums = vec![10, 20, 30];
+    let sum: i32 = nums.iter().sum();
+    println!("sum = {sum}, nums still owned = {nums:?}");
+
+    // 2. `.iter_mut()` borrows exclusive `&mut i32` to mutate in place
+    let mut scores = vec![1, 2, 3];
+    for s in scores.iter_mut() {
+        *s *= 10;
+    }
+    println!("mutated = {scores:?}");
+
+    // 3. `.into_iter()` consumes `scores` and yields owned `i32` values
+    let owned_strings = vec![String::from("rust"), String::from("lab")];
+    for word in owned_strings.into_iter() {
+        println!("moved word: {word}");
+    }
+    // `owned_strings` is moved and no longer usable here!
 }
 ```
 
 ### Expected Output
 
 ```text
-sum = 10
+sum = 60, nums still owned = [10, 20, 30]
+mutated = [10, 20, 30]
+moved word: rust
+moved word: lab
 ```
 
-## Key Takeaways
+Notice what `for x in collection` desugars into via `IntoIterator`:
+- `for x in &vec` → calls `vec.iter()` (`x: &T`)
+- `for x in &mut vec` → calls `vec.iter_mut()` (`x: &mut T`)
+- `for x in vec` → calls `vec.into_iter()` (`x: T`, consuming `vec`)
 
-- `iter()` yields `&T`, `iter_mut()` yields `&mut T`, and `into_iter()` consumes the collection yielding `T`.
+### Implementing `Iterator` for Your Own Custom Type
+
+```rust
+// Rust 2021
+struct Fibonacci {
+    curr: u64,
+    next: u64,
+}
+
+impl Fibonacci {
+    fn new() -> Self {
+        Self { curr: 0, next: 1 }
+    }
+}
+
+impl Iterator for Fibonacci {
+    type Item = u64;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let out = self.curr;
+        let next_val = self.curr.checked_add(self.next)?;
+        self.curr = self.next;
+        self.next = next_val;
+        Some(out)
+    }
+}
+
+fn main() {
+    let first_eight: Vec<u64> = Fibonacci::new().take(8).collect();
+    println!("fib(8) = {first_eight:?}");
+}
+```
+
+### Expected Output
+
+```text
+fib(8) = [0, 1, 1, 2, 3, 5, 8, 13]
+```
+
+Notice `Fibonacci` represents an unbounded sequence (stopping cleanly via `checked_add?` if `u64` ever overflows), yet `.take(8)` safely evaluates only the first 8 steps!
+
+---
+
+## Internal Working: How `for` Desugars & Why Bounds Checks Disappear
+
+1. **Desugaring `for x in iter`:**
+   ```rust
+   let mut iter = IntoIterator::into_iter(collection);
+   while let Some(x) = iter.next() {
+       // loop body
+   }
+   ```
+   Notice how `iter` itself is bound mutably behind the scenes, explaining why iterating requires `next(&mut self)`.
+2. **Eliminating Bounds Checks (Zero-Cost Abstraction):**
+   When you loop `for i in 0..slice.len() { sum += slice[i]; }`, `rustc`/LLVM has to prove `i < slice.len()` to elide bounds checks (and can fail on complex strides). Using `slice.iter()` advances two internal raw pointers `(ptr, end)` inside `std::slice::Iter` directly until `ptr == end`—emitting **the exact same tight SIMD/loop assembly as an unchecked C pointer loop**, cleanly verified inside `std`!
+
+---
+
+## Visual Explanation: Pull-Based Lazy Iterator Pipeline
+
+Trace how values flow on demand one item at a time from source through adapters to a consumer:
+
+<TraitAndGenericDiagram kind="iterator-pipeline" />
+
+---
+
+## Common Mistakes
+
+### 1. Forgetting Iterators Are Lazy (Warning `unused_must_use`)
+
+<CodeComparison
+  leftTitle="Does Nothing: Lazily Built, Never Consumed"
+  leftStatus="error"
+  leftCode={`let nums = vec![1, 2, 3];
+// Warning: unused \`Map\` that must be used (iterators are lazy!)
+nums.iter().map(|x| println!("never runs: {x}"));`}
+  rightTitle="Runs Loop: Use for / for_each / collect"
+  rightStatus="ok"
+  rightCode={`let nums = vec![1, 2, 3];
+for x in &nums {
+    println!("runs: {x}");
+}`}
+  caption="Never use `.map()` purely for side effects without consuming it; use a `for` loop or `.for_each()`."
+/>
+
+### 2. Moving a `Vec` Accidentally in `for x in vec` (`E0382`)
+
+Writing `for name in names { ... }` consumes `names` via `into_iter()`. Write `for name in &names` whenever you only want to inspect items and keep `names` afterward!
+
+---
+
+## Practical Applications
+
+- **Infinite & streaming sequences:** Reading lines from a 10 GB log file (`BufReader::lines()`), streaming sockets, and generating IDs cleanly without loading everything into memory at once.
+- **Exact-size preallocation (`size_hint` / `ExactSizeIterator`):** `Vec::from_iter` (called by `.collect()`) queries `iter.size_hint()` so collecting `[1, 2, 3].iter().map(...)` allocates the destination `Vec` **exactly once** upfront!
+
+---
+
+## Exercises
+
+1. Implement a `struct StepRange { curr: i32, end: i32, step: i32 }` implementing `Iterator<Item = i32>` and verify it works with `.sum::<i32>()` and `.collect::<Vec<_>>()`.
+2. Write a loop summing elements of `let data = vec![5, 10, 15];` using `&data` first, then convert each element to strings using `data.into_iter().map(...)`.
+
+<KnowledgeCheck
+  question={"Why does `vec![1, 2, 3].iter().map(|x| println!(\"{x}\"));` print nothing and emit a compiler warning?"}
+  options={[
+    "Because `println!` does not work inside closures",
+    "Because `.iter().map(...)` only constructs a lazy `Map` struct (`#[must_use]`); nothing iterates until a consumer like `.collect()` or a `for` loop drives `.next()`",
+    "Because `.iter()` yields `&mut i32` instead of `&i32`",
+    "Because `vec!` cannot be chained with `.map`"
+  ]}
+  answer={1}
+  explanation="Iterator adapters are lazy state machines. Calling `.map()` just wraps the iterator without calling `.next()`; `#[must_use]` warns you that the lazy iterator was dropped unused."
+  conceptLink="/docs/advanced-rust/iterator-adapters"
+  conceptLabel="Next: Iterator Adapters"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "`Iterator` produces `Option<Self::Item>` values lazily via `next(&mut self)`.",
+    "`.iter()` yields `&T`, `.iter_mut()` yields `&mut T`, and `.into_iter()` moves and yields owned `T`.",
+    "For side effects, write a `for` loop or `.for_each()`; reserve `.map()` for value transformations.",
+    "Iterating via `.iter()` compiles to pointer-increment machine loops without per-index bounds checks."
+  ]}
+/>
+
+**Next:** [Iterator Adapters](/docs/advanced-rust/iterator-adapters) · [Closures](/docs/advanced-rust/closures) · **Reference:** [The Rust Book Ch. 13.2](https://doc.rust-lang.org/book/ch13-02-iterators.html)

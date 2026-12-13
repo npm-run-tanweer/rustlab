@@ -1,25 +1,150 @@
 # Trait Bounds
 
-Trait bounds constrain generic parameters to types implementing specific capabilities.
+Traits define capabilities; **trait bounds** let generic functions, structs, and `impl` blocks require callers to provide types possessing those capabilities.
+
+## Introduction: Constraining Type Parameters
+
+Without bounds, a generic parameter `T` supports almost no operations. Writing `T: Display` or `item: &impl Display` tells the compiler: *"Accept any concrete type `T`, as long as `T` implements `Display`."*
+
+Prerequisites before continuing:
+- [Traits](/docs/generics-traits/traits)
+- [Generic Functions](/docs/generics-traits/generic-functions)
+
+---
+
+## Conceptual Explanation
+
+### Two Ways to Write Bounds: `impl Trait` vs Generic `<T: Trait>`
 
 ```rust
-fn print_item<T: std::fmt::Display>(item: &T) {
-    println!("Item: {item}");
+// Rust 2021
+use std::fmt::Display;
+
+// 1. Shorthand `impl Trait` syntax (ideal for simple parameters)
+fn log_one(item: &impl Display) {
+    println!("[LOG] {item}");
+}
+
+// 2. Explicit generic parameter `<T: Display>`
+// Notice both `a` and `b` MUST have the SAME concrete type `T`!
+fn log_same_pair<T: Display>(a: &T, b: &T) {
+    println!("[PAIR] {a} <-> {b}");
+}
+
+// Contrast: with two `impl Display` args, `a` and `b` CAN be DIFFERENT concrete types!
+fn log_any_pair(a: &impl Display, b: &impl Display) {
+    println!("[MIX] {a} | {b}");
 }
 
 fn main() {
-    print_item(&"Ferris");
-    print_item(&42);
+    log_one(&"Ferris");
+    log_same_pair(&10, &20);
+    log_any_pair(&"port", &8080); // `&str` + `i32`: only works with separate types!
 }
 ```
 
 ### Expected Output
 
 ```text
-Item: Ferris
-Item: 42
+[LOG] Ferris
+[PAIR] 10 <-> 20
+[MIX] port | 8080
 ```
 
-## Key Takeaways
+### Conditional `impl` Blocks With Trait Bounds
 
-- `fn foo(x: &impl Display)` is convenient syntax sugar for `fn foo<T: Display>(x: &T)`.
+You can attach methods to a generic struct **only when** its type parameter meets extra bounds (`impl<T: Display + PartialOrd> Wrapper<T>`):
+
+```rust
+// Rust 2021
+struct BoxedPair<T>(T, T);
+
+impl<T: PartialOrd + std::fmt::Display> BoxedPair<T> {
+    fn print_larger(&self) {
+        if self.0 >= self.1 {
+            println!("Larger = {}", self.0);
+        } else {
+            println!("Larger = {}", self.1);
+        }
+    }
+}
+```
+
+---
+
+## Internal Working: Trait Resolution & Static Dispatch
+
+1. **`impl Trait` Desugaring in Argument Position:**
+   `fn f(x: &impl Display)` desugars directly to an anonymous generic type parameter `fn f<T: Display>(x: &T)`. Both compile identically via **static dispatch (monomorphization)**.
+   *(Subtle difference: callers cannot specify `f::<i32>(...)` with turbofish when `impl Trait` is used in argument position!)*
+2. **Trait Solver Proof:**
+   At every call site `log_same_pair(&x, &y)`, the compiler's trait solver searches the crate graph for `impl Display for typeof(x)`. If no implementation exists, compilation fails right at the **call site** (`E0277: the trait bound ... is not satisfied`) rather than producing cryptic internal library errors!
+3. **`?Sized` Opt-Out Bound:**
+   Every generic parameter `T` has an implicit bound `T: Sized` (known compile-time byte size). To accept unsized slices like `str` or `[u8]` via references (`&T`), opt out using `T: ?Sized`.
+
+---
+
+## Visual Explanation: Same Type (`<T: Trait>`) vs Distinct Types (`impl Trait`)
+
+Inspect how generic bounds enforce type equality vs independent concrete instantiations:
+
+<TraitAndGenericDiagram kind="bounds-where" />
+
+---
+
+## Common Mistakes
+
+### 1. Assuming Two `&impl Trait` Parameters Must Match Types
+
+```rust
+fn check(a: &impl PartialEq, b: &impl PartialEq) { ... } // `a` could be `String`, `b` could be `i32`!
+```
+
+When two parameters must have the **exact same type** (for comparison or swapping), always use an explicit generic parameter `<T: PartialEq>(a: &T, b: &T)`.
+
+### 2. Forgetting Derived Traits on Your Own Struct (`E0277`)
+
+Passing your custom `struct User { name: String }` into a generic `fn print_debug<T: Debug>(v: &T)` fails unless `User` has `#[derive(Debug)]` (or manual `impl Debug`).
+
+---
+
+## Practical Applications
+
+- **Standard library `Vec<T>` & `HashMap<K, V>` bounds:** Notice how `Vec<T>::sort` only requires `T: Ord` (leaving `Vec<f64>` still valid to create even though `f64` isn't `Ord`—you just use `.sort_by(...)` instead!).
+- **Supertraits (`trait Printable: Debug + Display`):** Requiring types implementing `Printable` to also implement `Debug` and `Display`.
+
+---
+
+## Exercises
+
+1. Write `fn print_pair_if_equal<T: PartialEq + std::fmt::Debug>(a: &T, b: &T)` and explain why `(&impl PartialEq, &impl PartialEq)` wouldn't compile with `a == b`.
+2. Implement a `struct Holder<T>(T)` that implements `.clone_inner()` **only** when `T: Clone`.
+
+<KnowledgeCheck
+  question="What is the subtle semantic difference between `fn f<T: Display>(a: &T, b: &T)` and `fn g(a: &impl Display, b: &impl Display)`?"
+  options={[
+    "`g` uses dynamic vtable dispatch while `f` uses static dispatch",
+    "In `f`, both `a` and `b` must share the exact same concrete type `T`; in `g`, `a` and `b` can have two different concrete types (such as `&str` and `i32`)",
+    "`f` moves ownership while `g` borrows",
+    "There is zero difference in which arguments callers can pass"
+  ]}
+  answer={1}
+  explanation="Each `impl Trait` parameter introduces its own independent anonymous type parameter, so `g` permits mixed types (`&str`, `i32`), whereas `<T: Display>` constrains both arguments to the identical type `T`."
+  conceptLink="/docs/generics-traits/multiple-bounds"
+  conceptLabel="Next: Multiple Trait Bounds"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "Trait bounds (`T: Trait` or `impl Trait`) constrain generic types to capabilities checked at compile time.",
+    "Use `<T: Trait>` when multiple arguments/return values share the same concrete type or when callers need turbofish.",
+    "Conditional `impl<T: Bound> Struct<T>` attaches extra methods only when type parameters meet the bound.",
+    "`E0277` at a call site tells you exactly which trait your concrete type needs to implement or derive."
+  ]}
+/>
+
+**Next:** [Multiple Trait Bounds](/docs/generics-traits/multiple-bounds) · [`where` Clauses](/docs/generics-traits/where-clauses) · **Reference:** [The Rust Book Ch. 10.2](https://doc.rust-lang.org/book/ch10-02-traits.html#traits-as-parameters)

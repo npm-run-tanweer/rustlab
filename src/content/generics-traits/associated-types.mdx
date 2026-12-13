@@ -1,32 +1,171 @@
 # Associated Types
 
-Associated types attach output placeholder types directly to a trait, avoiding redundant generic parameters at call sites.
+Suppose you are designing Rust's `Iterator` trait. Every iterator yields elements of some type (`Item`), e.g. `u32`, `&str`, or `Token`.
+
+Should `Iterator` be written with a generic type parameter (`trait Iterator<T>`) or with an **associated type** (`trait Iterator { type Item; }`)? Choosing wisely transforms ergonomic Rust APIs from clunky to effortless.
+
+## Introduction: Output Types Attached to a Trait
+
+An **associated type** declares a placeholder type *inside* a trait body (`type Item;`) that each `impl` sets to one concrete type for a given `Self`.
+
+Compare both designs:
+- **Generic parameter (`trait Add<Rhs>`):** Allows a type (`Vec2`) to implement the trait **multiple times** for different input types (`Add<f64>`, `Add<Vec2>`).
+- **Associated type (`trait Iterator { type Item; }`):** Ties **exactly one** `Item` type to each implementing iterator type, removing clutter from every generic function calling it!
+
+Prerequisites before continuing:
+- [Traits](/docs/generics-traits/traits)
+- [`where` Clauses](/docs/generics-traits/where-clauses)
+
+---
+
+## Conceptual Explanation
+
+### Associated Types in Action (`Parser` & `std::ops::Add`)
 
 ```rust
+// Rust 2021
 trait Parser {
     type Output;
-    fn parse(&self, input: &str) -> Option<Self::Output>;
+    type Error;
+
+    fn parse(&self, input: &str) -> Result<Self::Output, Self::Error>;
 }
 
-struct IntParser;
-impl Parser for IntParser {
-    type Output = i32;
-    fn parse(&self, input: &str) -> Option<i32> {
-        input.parse().ok()
+struct PortParser;
+
+impl Parser for PortParser {
+    type Output = u16;
+    type Error = std::num::ParseIntError;
+
+    fn parse(&self, input: &str) -> Result<Self::Output, Self::Error> {
+        input.trim().parse::<u16>()
     }
 }
 
+// Callers don't need extra generic parameters `<O, E>` just to accept any `P: Parser`!
+fn run_parser<P: Parser>(parser: &P, raw: &str) -> Result<P::Output, P::Error> {
+    parser.parse(raw)
+}
+
 fn main() {
-    println!("{:?}", IntParser.parse("2026"));
+    println!("{:?}", run_parser(&PortParser, "8080"));
+    println!("{:?}", run_parser(&PortParser, "bad"));
 }
 ```
 
 ### Expected Output
 
 ```text
-Some(2026)
+Ok(8080)
+Err(ParseIntError { kind: InvalidDigit })
 ```
 
-## Key Takeaways
+Notice how clean `fn run_parser<P: Parser>(parser: &P, ...)` is! If `Output` and `Error` had been generic parameters `trait Parser<O, E>`, every caller function would have needed `fn run_parser<P: Parser<O, E>, O, E>`—and worse, one struct could theoretically implement `Parser<u16, E1>` AND `Parser<String, E2>`, creating type inference ambiguities at `.parse()`!
 
-- Use associated types when there is one logical implementation per type (like `Iterator::Item`).
+### Mixing Generic Inputs With Associated Outputs (`std::ops::Add`)
+
+The standard library `Add` trait uses **both**! Notice why:
+```rust
+pub trait Add<Rhs = Self> {
+    type Output;
+    fn add(self, rhs: Rhs) -> Self::Output;
+}
+```
+- `Rhs` is a **generic parameter** (with default `= Self`) so `Seconds + Millis` and `Matrix * Scalar` can have multiple right-hand-side types!
+- `Output` is an **associated type** because given `Left + Right`, the result type is uniquely determined—avoiding `let z: i32 = x + y` ambiguity!
+
+---
+
+## Internal Working: Trait Projection (`P::Output`) & Associated Type Bounds
+
+1. **Associated Types as Type Functions:**
+   Think of `<P as Parser>::Output` as a compile-time function mapping `(Self, Trait)` -> `ConcreteType`. Because coherence allows only one `impl Parser for PortParser`, `PortParser::Output` resolves unambiguously to `u16`.
+2. **Constraining Associated Types:**
+   Callers can constrain `Output` directly in `where` clauses or inline angle brackets:
+   - `fn print_parsed<P>(p: &P, s: &str) where P: Parser, P::Output: std::fmt::Display`
+   - Or constraining to a specific concrete type: `I: Iterator<Item = String>` (which `dyn Iterator<Item = String>` also requires, since `dyn` needs concrete associated types!).
+3. **Associated Constants (`const`) and GATs (`type Item<'a>`):**
+   Traits can also declare associated constants (`const MAX: usize;`) and **Generic Associated Types (GATs)** (stabilized in Rust 1.65), letting an associated type borrow `&'a self` (`type Borrowed<'a> where Self: 'a;`), unlocking zero-copy lending iterators!
+
+---
+
+## Visual Explanation: Generic Inputs vs Associated Outputs
+
+Compare why `Iterator::Item` is an associated type while `From<T>` uses a generic parameter:
+
+<CodeComparison
+  leftTitle="Generic Trait: Multiple Impls Per Type"
+  leftStatus="ok"
+  leftCode={`// One struct CAN implement From<A> AND From<B>!
+impl From<&str> for Wrapper { ... }
+impl From<i32> for Wrapper { ... }
+// Callers choose which via Wrapper::from(...)`}
+  rightTitle="Associated Type: Unique Output Per Impl"
+  rightStatus="ok"
+  rightCode={`// Every iterator yields ONE Item type for itself:
+impl Iterator for RangeIter {
+    type Item = u32;
+    fn next(&mut self) -> Option<u32> { ... }
+}
+// Callers write \`I: Iterator\` or \`I: Iterator<Item = u32>\``}
+  caption="Use generic params when a type implements the trait multiple times; use associated types for unique outputs."
+/>
+
+---
+
+## Common Mistakes
+
+### 1. Omitting Associated Type Constraints on `dyn Trait` (`E0191`)
+
+```rust
+// E0191: the value of the associated type `Output` (from trait `Parser`) must be specified
+fn bad(p: &dyn Parser) {}
+
+// Valid:
+fn good(p: &dyn Parser<Output = u16, Error = std::num::ParseIntError>) {}
+```
+
+Because `dyn Parser` has no monomorphized concrete type at compile time, the caller must tell `rustc` what `Output` and `Error` types come back from `p.parse(...)`!
+
+---
+
+## Practical Applications
+
+- **`Iterator::Item`, `Future::Output`, `Deref::Target`, `Index::Output`:** Almost every core ergonomic trait in Rust's standard library uses associated types so users don't fight ambiguous type inference.
+- **Database/storage abstraction:** `trait Storage { type Conn; type Tx<'a> where Self: 'a; }` expresses connected handles cleanly without exploding generic parameter lists across callers.
+
+---
+
+## Exercises
+
+1. Implement `Iterator` (with `type Item = u32`) for a `struct Countdown(u32)` that yields `3, 2, 1` and stops at `None`, then print it with `.collect::<Vec<_>>()`.
+2. Write a generic function `fn sum_u32<I>(iter: I) -> u32 where I: Iterator<Item = u32>` and test it on your `Countdown`.
+
+<KnowledgeCheck
+  question="When should a trait define an associated type (`type Item;`) instead of a generic parameter (`trait Foo<Item>`)?"
+  options={[
+    "When a single struct needs to implement the trait multiple times with different item types",
+    "When each implementing type logically has one single output/related type (like `Iterator::Item` or `Future::Output`), simplifying caller bounds and type inference",
+    "Only when using `unsafe` pointers",
+    "When you want `dyn Foo` without specifying `Item`"
+  ]}
+  answer={1}
+  explanation="Associated types prevent redundant generic parameters on callers and guarantee unique output type inference per `(Type, Trait)` implementation. (Use generic parameters when multiple distinct implementations per type are intended, like `From<T>` or `Add<Rhs>`.)"
+  conceptLink="/docs/generics-traits/lifetimes-structs"
+  conceptLabel="Next: Lifetimes in Structs"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "Associated types (`type Output;`) define placeholder types tied uniquely to each trait implementation.",
+    "Use generic parameters (`trait Add<Rhs>`) when a type needs multiple implementations for different input types; use associated types when a trait determines a single output type.",
+    "Constrain associated types with `T: Iterator<Item = i32>` or `where T::Item: Debug`.",
+    "`dyn Trait` trait objects must explicitly specify concrete values for all associated types (`dyn Iterator<Item = i32>`)."
+  ]}
+/>
+
+**Next:** [Lifetimes in Structs](/docs/generics-traits/lifetimes-structs) · [Iterators](/docs/advanced-rust/iterators) · **Reference:** [The Rust Book Ch. 19.3](https://doc.rust-lang.org/book/ch19-03-advanced-traits.html)

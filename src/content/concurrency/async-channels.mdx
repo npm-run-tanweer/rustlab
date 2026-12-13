@@ -1,19 +1,167 @@
 # Async Channels
 
-Async runtimes provide bounded `mpsc`, `oneshot`, `broadcast`, and `watch` channels that yield the task rather than blocking the thread.
+Remember why calling `std::sync::mpsc::Receiver::recv()` inside an `async fn` is dangerous? `std::sync::mpsc` **parks the entire OS thread**, freezing dozens or thousands of unrelated async tasks sitting on the same executor thread!
+
+**Async channels** (provided by `tokio::sync`, `async-channel`, or `flume`) suspend **only the calling `Future` task** via `Waker`, letting the OS worker thread stay busy serving other requests until a message arrives.
+
+## Introduction: The Four Channel Topologies
+
+Unlike `std::sync` (which only ships `mpsc`), async ecosystems standardize around **four distinct channel patterns**:
+
+| Channel Type (`tokio::sync`) | Producers : Consumers | Ideal Use Case |
+|---|---|---|
+| **`mpsc` (bounded)** | Many : 1 | Work queues, actor mailboxes, log batching with backpressure |
+| **`oneshot`** | 1 : 1 (single message!) | Request-reply RPC pattern (send work + `oneshot::Sender` for reply) |
+| **`broadcast`** | Many : Many | Event buses where **every** subscriber receives every message |
+| **`watch`** | 1 (or few) : Many | Config reload / shutdown state—subscribers always see only the **latest** value |
+
+Prerequisites before continuing:
+- [Message Passing (`std::sync::mpsc`)](/docs/concurrency/message-passing)
+- [Async / Await](/docs/concurrency/async-await)
+
+---
+
+## Conceptual Explanation
+
+### Bounded `mpsc` + `oneshot` Actor Request-Reply (Requires `tokio`)
+
+A classic Rust actor pattern pairs a bounded `mpsc` command channel with an inline `oneshot` reply channel inside each message:
 
 ```rust
-fn main() {
-    println!("Use tokio::sync::mpsc for task queues and oneshot for single-reply RPC.");
+// Requires `tokio = { version = "1", features = ["full"] }` in Cargo.toml:
+use tokio::sync::{mpsc, oneshot};
+
+enum CacheCmd {
+    Get {
+        key: String,
+        reply: oneshot::Sender<Option<String>>,
+    },
+    Set {
+        key: String,
+        val: String,
+    },
+}
+
+async fn cache_actor(mut rx: mpsc::Receiver<CacheCmd>) {
+    let mut store = std::collections::HashMap::new();
+    while let Some(cmd) = rx.recv().await {
+        match cmd {
+            CacheCmd::Set { key, val } => {
+                store.insert(key, val);
+            }
+            CacheCmd::Get { key, reply } => {
+                // Ignores Err if caller timed out / dropped its oneshot::Receiver!
+                let _ = reply.send(store.get(&key).cloned());
+            }
+        }
+    }
+}
+
+#[tokio::main]
+async fn main() {
+    // Bounded capacity 32 applies async backpressure when actor falls behind!
+    let (tx, rx) = mpsc::channel(32);
+    tokio::spawn(cache_actor(rx));
+
+    tx.send(CacheCmd::Set {
+        key: "mascot".into(),
+        val: "Ferris".into(),
+    })
+    .await
+    .unwrap();
+
+    let (reply_tx, reply_rx) = oneshot::channel();
+    tx.send(CacheCmd::Get {
+        key: "mascot".into(),
+        reply: reply_tx,
+    })
+    .await
+    .unwrap();
+
+    println!("Actor replied: {:?}", reply_rx.await.unwrap());
 }
 ```
 
-### Expected Output
+### Expected Output (With `tokio`)
 
 ```text
-Use tokio::sync::mpsc for task queues and oneshot for single-reply RPC.
+Actor replied: Some("Ferris")
 ```
 
-## Key Takeaways
+Look closely at what that actor achieved: **`store` lives exclusively owned inside `cache_actor` with ZERO `Mutex` or `RwLock` locks anywhere!** And if a caller's HTTP request cancels mid-flight, dropping `reply_rx` automatically lets the actor skip dead replies cleanly.
 
-- Bounded channels apply natural backpressure so fast producers cannot exhaust memory.
+---
+
+## Internal Working: Waker Queues, Backpressure, and `try_send`
+
+1. **How Async `.await` Works Inside `mpsc::Sender::send(msg)`:**
+   Notice `tx.send(...)` is itself `async fn` when using a bounded `tokio::sync::mpsc`!
+   - If buffer slots are free (`len < capacity`), `send().await` writes immediately and returns `Ready(Ok(()))` without yielding!
+   - If the buffer is full, it stores the producer's `Waker` in a waitlist and yields `Poll::Pending`—applying **backpressure** cleanly so a fast producer cannot blow up RAM under traffic spikes!
+2. **Bridging Sync Code ↔ Async Channels (`blocking_send` / `try_send`):**
+   Need to send an event from a synchronous callback or `std::thread` into Tokio? Use `tx.try_send(msg)` (never waits, ideal for drop-oldest metrics) or `tx.blocking_send(msg)` (from a dedicated non-async thread!).
+3. **Reserving Capacity Before Generating Expensive Payloads (`tx.reserve().await`):**
+   If holding a non-`Send` borrow or building an item only when capacity exists, `let permit = tx.reserve().await?;` waits for a slot *first*, guaranteeing synchronous `permit.send(item)` succeeds instantaneously—making it **100% cancellation-safe** inside `tokio::select!`!
+
+---
+
+## Visual Explanation: Async Actor Channel Topology
+
+Observe how `mpsc` + `oneshot` decouples ownership cleanly across concurrent async tasks without shared locks:
+
+<ConcurrencyDiagram kind="channel-mpsc" />
+
+---
+
+## Common Mistakes
+
+### 1. Using Unbounded Channels (`mpsc::unbounded_channel()`) by Default
+
+Unbounded queues look tempting because `.send()` isn't `async`. Yet in production, a slow database writer or downstream spike silently buffers millions of unread structs in RAM until the OS OOM-kills the server! **Always start with bounded `mpsc::channel(capacity)`** unless you have a mathematically bounded producer count.
+
+### 2. Holding `std::sync::mpsc` Inside Async Tasks
+
+Calling `std_rx.recv()` inside an async task freezes the Tokio OS thread, starving every sibling task co-scheduled on that worker! Use `tokio::sync::mpsc` (or `flume`'s `recv_async()`) instead.
+
+---
+
+## Practical Applications
+
+- **Graceful server shutdown (`tokio::sync::watch` or `broadcast`):** Broadcasting a shutdown signal via `watch::channel(false)` wakes all listening connection handlers simultaneously when `tx.send(true)` runs!
+- **WebSocket fan-out chat rooms (`broadcast::channel`):** Each connected client subscribes via `tx.subscribe()` to receive live messages concurrently.
+
+---
+
+## Exercises
+
+1. Explain why `let permit = tx.reserve().await?; permit.send(item);` inside `tokio::select!` prevents losing `item` if another `select!` branch wins while `tx` is full!
+2. Sketch which of the 4 async channel types fits: (a) hot-reloading TLS config across 1,000 tasks (`watch`), (b) single RPC return (`oneshot`), (c) bounded DB writer queue (`mpsc`), (d) chat room fanout (`broadcast`).
+
+<KnowledgeCheck
+  question="Why should you generally prefer bounded `tokio::sync::mpsc::channel(cap)` over `unbounded_channel()` in network services?"
+  options={[
+    "Unbounded channels cannot carry `String` payloads",
+    "Bounded channels force fast producers to await (`Poll::Pending`) when full, providing natural backpressure instead of letting a slow consumer trigger unbounded memory exhaustion (OOM)",
+    "Unbounded channels block the OS thread on `.recv().await`",
+    "Bounded channels automatically drop messages silently"
+  ]}
+  answer={1}
+  explanation="Backpressure propagates slowness upstream: when consumers fall behind, `send().await` suspends producers cleanly at capacity instead of buffering millions of items until memory runs out."
+  conceptLink="/docs/concurrency/tokio"
+  conceptLabel="Next: Executors and Tokio Architecture"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "Async channels yield the task (`Waker`) instead of blocking the OS thread.",
+    "Pick the matching channel: `mpsc` (bounded queue), `oneshot` (single RPC reply), `broadcast` (every event to all), `watch` (latest snapshot state).",
+    "Combine `mpsc` + `oneshot` for lock-free actor state isolated behind owned tasks.",
+    "Always bound queues by default so slow consumers apply backpressure rather than causing OOM."
+  ]}
+/>
+
+**Next:** [Executors and Tokio](/docs/concurrency/tokio) · [Cargo Workspaces](/docs/cargo/workspaces) · **Reference:** [Tokio Channels Guide](https://tokio.rs/tokio/tutorial/channels)

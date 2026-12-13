@@ -1,19 +1,156 @@
-# Concurrent Task Execution
+# Concurrent Task Execution (`join!`, `select!`, `spawn`)
 
-Run multiple independent async futures concurrently using `join!` or `select!` (rather than sequential `.await` calls).
+One of the most common async beginner bugs is writing two `.await` calls one after another when the operations are completely independent—doubling total latency accidentally because awaiting sequentially runs the second call only *after* the first finishes!
+
+Rust async runtimes give you explicit primitives to run work **concurrently** (on one task) vs **in parallel** (across spawned runtime tasks).
+
+## Introduction: Sequential vs. Concurrent vs. Parallel Async
+
+Suppose fetching a user's profile takes 80ms and fetching their notifications takes 100ms:
+- **Sequential `.await`:** `let p = profile().await; let n = notifs().await;` → **180ms total**!
+- **Structured Concurrency (`join!` / `try_join!`):** Runs both futures concurrently within the **same task** → **~100ms total**!
+- **Task Spawning (`tokio::spawn`):** Launches independent background tasks scheduled across Tokio's multi-threaded worker pool → **true multi-core parallelism**!
+
+Prerequisites before continuing:
+- [Async / Await](/docs/concurrency/async-await)
+- [Futures and `Pin`](/docs/concurrency/futures-pin)
+
+---
+
+## Conceptual Explanation
+
+### 1. Comparing `join!`, `try_join!`, `select!`, and `spawn` (Requires `tokio`)
+
+Notice the semantic difference between each pattern in a `Cargo.toml` project with `tokio`:
 
 ```rust
-fn main() {
-    println!("tokio::join!(fetch_a(), fetch_b()) runs both concurrently; select! races them.");
+// Requires `tokio` crate in Cargo.toml:
+use tokio::time::{sleep, Duration};
+
+async fn fetch_user() -> Result<&'static str, &'static str> {
+    sleep(Duration::from_millis(40)).await;
+    Ok("Ferris")
+}
+
+async fn fetch_score() -> Result<u32, &'static str> {
+    sleep(Duration::from_millis(60)).await;
+    Ok(980)
+}
+
+#[tokio::main]
+async fn main() {
+    // 1. Wait for BOTH to complete concurrently (~60ms instead of 100ms):
+    // `try_join!` short-circuits immediately if EITHER future returns Err!
+    if let Ok((user, score)) = tokio::try_join!(fetch_user(), fetch_score()) {
+        println!("try_join! -> {user}: {score}");
+    }
+
+    // 2. Race two futures with `select!` (first completion wins; loser is dropped/cancelled!):
+    tokio::select! {
+        res = fetch_user() => println!("user finished first: {res:?}"),
+        _ = sleep(Duration::from_millis(20)) => println!("timed out after 20ms!"),
+    }
+
+    // 3. Spawn parallel background tasks across Tokio's thread pool (`Send + 'static` required!):
+    let h1 = tokio::spawn(fetch_user());
+    let h2 = tokio::spawn(fetch_score());
+    println!("spawned -> {:?}, {:?}", h1.await.unwrap(), h2.await.unwrap());
 }
 ```
 
-### Expected Output
+### Expected Output (With `tokio`)
 
 ```text
-tokio::join!(fetch_a(), fetch_b()) runs both concurrently; select! races them.
+try_join! -> Ferris: 980
+timed out after 20ms!
+spawned -> Ok("Ferris"), Ok(980)
 ```
 
-## Key Takeaways
+*(Note: A single-file Rust Playground without Cargo dependencies does not bundle `tokio`, because `Future` execution runtimes live in ecosystem crates rather than `std`. Let's trace a pure-`std` conceptual simulation below too!)*
 
-- Remember: async concurrency on a single task uses `join!`; multi-core parallelism uses `tokio::spawn`.
+---
+
+## Internal Working: How `join!` and `select!` Poll Internally (Pure `std` Model)
+
+How does `join!(fut_a, fut_b)` run two futures concurrently **without spawning threads**?
+- `join!` constructs a **single combined Future** storing both `fut_a` and `fut_b`.
+- Whenever the executor polls the combined future, it polls `fut_a`; if `fut_a` returns `Pending`, it **immediately polls `fut_b`** in the same `poll()` turn! Only when *both* have yielded `Ready` does `join!` yield `Ready((a, b))`.
+- Because both run inside one task without spawning, `join!` futures **do NOT even have to be `Send` or `'static`**—they can borrow local variables freely!
+
+By contrast, `tokio::spawn(fut)`:
+- Allocates a separate task onto the runtime's work-stealing scheduler queue.
+- **Requires `Send + 'static`** (on multi-threaded runtimes) because another OS worker thread may steal and resume `fut` after an `.await`!
+
+---
+
+## Visual Explanation: Structured `join!` vs Parallel `spawn`
+
+Compare single-task structured concurrency (`join!` / `select!`) against multi-core `tokio::spawn` scheduling:
+
+<CodeComparison
+  leftTitle="Sequential Bottleneck (180ms)"
+  leftStatus="error"
+  leftCode={`// Second future doesn't even START until first finishes!
+let a = fetch_a().await; // 80ms
+let b = fetch_b().await; // 100ms`}
+  rightTitle="Concurrent Execution (~100ms)"
+  rightStatus="ok"
+  rightCode={`// Both polled concurrently on one task (no Send/'static needed!):
+let (a, b) = tokio::join!(fetch_a(), fetch_b());
+// Or use \`futures::future::join_all\` / \`tokio::task::JoinSet\` for dynamic lists!`}
+  caption="Notice `join!` borrows local state effortlessly, whereas `tokio::spawn` grants multi-core parallelism."
+/>
+
+---
+
+## Common Mistakes: Cancellation Safety in `select!`
+
+Look very carefully at what `tokio::select!` does when branch B completes first: **Branch A's future is immediately dropped!**
+
+1. **Cancellation Safety Trap:**
+   Suppose branch A was running `read_half_frame(&mut socket)`—read 3 of 10 bytes—and branch B (a timer tick) wins the `select!`. Branch A drops mid-operation, throwing away those 3 buffered bytes unless `read_half_frame` preserves state externally or uses a **cancellation-safe** method (like `tokio::sync::mpsc::Receiver::recv` or `AsyncReadExt::read_buf`)!
+2. **Looping With `select!` Must `pin!` Reused Futures:**
+   If you construct a long-running future *outside* a `loop { tokio::select! { _ = &mut sleep_fut => ..., ... } }`, pin it first (`tokio::pin!(sleep_fut)`) so `select!` resumes the same timer instead of recreating it on every iteration!
+
+---
+
+## Practical Applications
+
+- **Dynamic fan-out (`JoinSet`):** When spawning N dynamic network calls (e.g., querying 20 backend shards), `tokio::task::JoinSet` spawns tasks and yields results **as each finishes** while automatically aborting unfinished tasks if the `JoinSet` is dropped!
+- **Bounded concurrency (`FuturesUnordered` / `Semaphore`):** Firing 10,000 HTTP requests via `join_all` can exhaust file descriptors; throttling with `tokio::sync::Semaphore` or `StreamExt::buffer_unordered(32)` keeps parallelism fast and bounded.
+
+---
+
+## Exercises
+
+1. Explain why `tokio::try_join!(a, b)` saves latency over `tokio::join!(a, b)` when `a` fails after 5ms and `b` would take 10 seconds to finish.
+2. Identify whether `tokio::join!` or `tokio::spawn` is required if two async computations must both crunch heavy CPU hashes across two cores simultaneously (hint: `join!` stays on one task/thread!).
+
+<KnowledgeCheck
+  question="What happens to the losing branch's `Future` when `tokio::select!` chooses the winning branch?"
+  options={[
+    "The losing future continues running invisibly on a background thread",
+    "The losing future is immediately dropped (cancelled) in place",
+    "The losing future automatically converts into a `JoinHandle`",
+    "`select!` waits for both branches to finish before continuing"
+  ]}
+  answer={1}
+  explanation="When one `select!` branch completes, all other branch futures inside that `select!` are dropped right away—which makes cancellation so concise in Rust, while requiring care around cancellation safety for partial stateful I/O!"
+  conceptLink="/docs/concurrency/async-channels"
+  conceptLabel="Next: Async Channels"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "Use `join!` / `try_join!` for concurrent operations sharing local borrows on a single task.",
+    "Use `tokio::spawn` (or `JoinSet`) when you want tasks scheduled in parallel across multiple CPU worker threads (`Send + 'static`).",
+    "`select!` races multiple futures and immediately cancels losers by dropping them—verify cancellation safety for stateful loops.",
+    "Throttle large dynamic fan-outs with `Semaphore` or `buffer_unordered(N)` instead of spawning millions of unbounded tasks."
+  ]}
+/>
+
+**Next:** [Async Channels](/docs/concurrency/async-channels) · [Executors and Tokio](/docs/concurrency/tokio) · **Reference:** [Tokio Tutorial: Select & Spawning](https://tokio.rs/tokio/tutorial/select)

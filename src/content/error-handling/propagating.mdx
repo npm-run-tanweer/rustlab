@@ -1,31 +1,178 @@
 # Propagating Errors
 
-Error propagation passes an `Err` upward to the caller instead of handling it inside a low-level helper.
+Low-level helper functions rarely have enough context to decide what an application should do when something fails. Should a config parser abort the server, prompt the user again, or fall back to defaults? Only the **caller** knows!
 
-## Manual Propagation vs Combinators
+Rather than swallowing or printing errors inside helpers, idiomatic Rust **propagates** `Err(E)` upward to callers so high-level application logic holds full control.
+
+## Introduction: Handing Failures Up the Call Stack
+
+**Error propagation** means that when a helper function encounters `Err(e)`, it stops its current work and immediately returns that `Err` to its caller instead of unwrapping or panicking.
+
+Prerequisites before continuing:
+- [`Result` and Recoverable Errors](/docs/error-handling/result)
+- [Pattern Matching](/docs/data-structures/pattern-matching)
+
+---
+
+## Conceptual Explanation
+
+### Step-by-Step: Manual `match` vs Combinators vs `?`
+
+Consider validating and adding two integers parsed from user strings, returning a descriptive `String` error on any failure:
+
+<CodeComparison
+  leftTitle="Verbose: Nested Match Propagation"
+  leftStatus="neutral"
+  leftCode={`fn parse_positive(raw: &str) -> Result<u32, String> {
+    let parsed = match raw.trim().parse::<i32>() {
+        Ok(n) => n,
+        Err(e) => return Err(format!("parse error: {e}")),
+    };
+    if parsed <= 0 {
+        return Err(format!("expected > 0, got {parsed}"));
+    }
+    Ok(parsed as u32)
+}`}
+  rightTitle="Idiomatic: map_err + ?"
+  rightStatus="ok"
+  rightCode={`fn parse_positive(raw: &str) -> Result<u32, String> {
+    let parsed: i32 = raw
+        .trim()
+        .parse()
+        .map_err(|e| format!("parse error: {e}"))?;
+
+    if parsed <= 0 {
+        return Err(format!("expected > 0, got {parsed}"));
+    }
+    Ok(parsed as u32)
+}`}
+  caption="Both perform identical runtime checks—`.map_err` + `?` removes repetitive match pyramids."
+/>
+
+### Expected Output in Practice
 
 ```rust
-fn read_positive(s: &str) -> Result<u32, String> {
-    let val: i32 = s.trim().parse().map_err(|e| format!("parse failed: {e}"))?;
-    if val <= 0 {
-        return Err(format!("expected positive integer, got {val}"));
+// Rust 2021
+fn parse_positive(raw: &str) -> Result<u32, String> {
+    let parsed: i32 = raw
+        .trim()
+        .parse()
+        .map_err(|e| format!("parse error: {e}"))?;
+
+    if parsed <= 0 {
+        return Err(format!("expected > 0, got {parsed}"));
     }
-    Ok(val as u32)
+    Ok(parsed as u32)
+}
+
+fn load_dimensions(w: &str, h: &str) -> Result<(u32, u32), String> {
+    let width = parse_positive(w)?;
+    let height = parse_positive(h)?;
+    Ok((width, height))
 }
 
 fn main() {
-    println!("{:?}", read_positive("42"));
-    println!("{:?}", read_positive("-3"));
+    println!("valid   => {:?}", load_dimensions("800", "600"));
+    println!("bad int => {:?}", load_dimensions("abc", "600"));
+    println!("neg int => {:?}", load_dimensions("800", "-5"));
 }
 ```
 
-### Expected Output
-
 ```text
-Ok(42)
-Err("expected positive integer, got -3")
+valid   => Ok((800, 600))
+bad int => Err("parse error: invalid digit found in string")
+neg int => Err("expected > 0, got -5")
 ```
 
-## Key Takeaways
+### Converting Multiple Distinct Error Types
 
-- Propagate errors upward so high-level application code decides whether to retry, log, or exit.
+Suppose step 1 returns `std::io::Error` and step 2 returns `std::num::ParseIntError`. Because `load_config` returns a single `Result<Config, MyError>`, how do disparate errors unify?
+1. **`map_err(...)`:** Transform the low-level error right at the call site into your return error type (`String` or custom enum variant).
+2. **`impl From<SubErr> for MyError`:** Lets `?` convert automatically with zero boilerplate! (Explained in [Custom Error Types](/docs/error-handling/custom-errors).)
+3. **`Box<dyn std::error::Error>`:** Useful in quick binaries/`main()` where any type implementing `Error` converts automatically via `?`.
+
+---
+
+## Internal Working: Early-Return Drops & Zero Extra Unwinding
+
+When `parse_positive(w)?` returns early with `Err(e)`:
+1. Any local resources already allocated inside `load_dimensions` **before** that line are cleanly dropped in reverse declaration order.
+2. Control exits the function immediately through its normal return slot (`Result::Err(...)`)—not via an out-of-band exception table.
+3. Because nothing is panicking, there is zero stack unwinding overhead or thread poisoning.
+
+---
+
+## Visual Explanation: Early-Return Propagation Path
+
+Trace how `Ok` values continue sequentially down a multi-step pipeline while the first `Err` short-circuits out of the function immediately:
+
+<ControlFlowDiagram kind="question-mark" />
+
+---
+
+## Preserving Context While Propagating
+
+When bubbling an I/O error up 4 layers, `"No such file or directory"` alone doesn't tell the operator *which* file failed (`config.toml` vs `cache.bin`). Adding contextual labels via `.map_err(|e| format!("reading {path}: {e}"))` (or `anyhow::Context` in applications) turns opaque errors into actionable diagnostics.
+
+---
+
+## Common Mistakes
+
+### 1. Mixing Incompatible Error Types Without Conversion (`E0277`)
+
+```rust
+fn read_port(s: &str) -> Result<u16, std::io::Error> {
+    let port: u16 = s.parse()?; // E0277: `?` couldn't convert `ParseIntError` to `io::Error`
+    Ok(port)
+}
+```
+
+**Why it fails:** `io::Error` does not implement `From<ParseIntError>`.  
+**Fix:** Unify into a custom error enum, `Box<dyn Error>`, or convert with `.map_err(...)`.
+
+### 2. Using `?` Inside a Function Returning `()` or Plain `T` (`E0277`)
+
+`?` can only appear inside a function (or closure/block) whose return type implements `Try` (`Result`, `Option`, `ControlFlow`, etc.).
+
+---
+
+## Practical Applications
+
+- **Multi-stage pipelines:** Request auth -> deserialize JSON -> query DB -> format response: every `?` cleanly aborts remaining work on failure without deeply nested `if/else` trees.
+- **Iterating over fallible items (`collect::<Result<Vec<_>, _>>()`):** Collecting an iterator of `Result<T, E>` directly short-circuits on the first `Err`, or produces `Ok(Vec<T>)` if all items succeeded!
+
+---
+
+## Exercises
+
+1. Write `sum_lines(lines: &[&str]) -> Result<i64, String>` that parses each line and sums them, attaching the 1-based line number in any error message (`"line 2: ..."`).
+2. Parse `["10", "20", "oops"]` with `.iter().map(|s| s.parse::<i32>()).collect::<Result<Vec<_>, _>>()` and observe short-circuiting.
+
+<KnowledgeCheck
+  question="What happens to variables already created earlier in a function when `step_two()?` evaluates to `Err(e)`?"
+  options={[
+    "They leak because early return skips the end of the function",
+    "They are dropped normally in reverse declaration order as the function returns `Err`",
+    "They remain alive inside the caller frame",
+    "`?` converts them into `'static` allocations"
+  ]}
+  answer={1}
+  explanation="`?` compiles to a normal `match` + early `return Err(...)`. Rust automatically runs `Drop` for all initialized variables currently in scope before returning control to the caller."
+  conceptLink="/docs/error-handling/question-mark"
+  conceptLabel="Next: The ? Operator in Detail"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "Propagating errors keeps low-level functions focused and lets high-level callers choose recovery policies.",
+    "Attach context with `.map_err(...)` or `From` conversions rather than returning raw uncontextualized errors.",
+    "`collect::<Result<Vec<T>, E>>()` converts iterators of `Result` and short-circuits on the first error.",
+    "Early returns via `?` drop already-initialized locals cleanly with zero unwinding overhead."
+  ]}
+/>
+
+**Next:** [The `?` Operator](/docs/error-handling/question-mark) · [Custom Error Types](/docs/error-handling/custom-errors) · **Reference:** [The Rust Book Ch. 9.2](https://doc.rust-lang.org/book/ch09-02-recoverable-errors-with-result.html)

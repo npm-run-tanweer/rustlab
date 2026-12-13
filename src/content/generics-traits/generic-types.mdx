@@ -1,26 +1,157 @@
 # Generic Data Types
 
-Generics let you parameterize structs and enums over types while keeping compile-time type safety and zero runtime overhead.
+Writing `struct IntPair { x: i32, y: i32 }`, `struct FloatPair { x: f64, y: f64 }`, and `struct StrPair { x: String, y: String }` duplicates code endlessly. In dynamic languages you would lose type checking; in C you might reach for unsafe `void*` casts.
+
+Rust gives you **generics**—abstract type placeholders (`T`, `U`) that let you write one definition reusable across arbitrary concrete types while retaining **100% static type safety and zero runtime dispatch overhead**.
+
+## Introduction: Parameterizing Data Over Types
+
+Already in Rust's standard library, you have used generic types constantly:
+- `Option<T>`: either `Some(T)` or `None`.
+- `Result<T, E>`: either `Ok(T)` or `Err(E)`.
+- `Vec<T>`: growable heap array of `T`.
+
+Prerequisites before continuing:
+- [Structs](/docs/data-structures/structs)
+- [Enums](/docs/data-structures/enums)
+
+---
+
+## Conceptual Explanation
+
+### Generic Structs, Enums, and Conditional `impl` Blocks
 
 ```rust
+// Rust 2021
 #[derive(Debug)]
 struct Pair<T, U> {
     first: T,
     second: U,
 }
 
+// Generic `impl<T, U>` works for ANY type pair
+impl<T, U> Pair<T, U> {
+    fn mix_with<V, W>(self, other: Pair<V, W>) -> Pair<T, W> {
+        Pair {
+            first: self.first,
+            second: other.second,
+        }
+    }
+}
+
+// Specialized `impl` only exists when BOTH fields have the concrete type `f64`!
+impl Pair<f64, f64> {
+    fn distance_from_origin(&self) -> f64 {
+        (self.first.powi(2) + self.second.powi(2)).sqrt()
+    }
+}
+
 fn main() {
-    let p = Pair { first: "rust", second: 2024 };
-    println!("{p:?}");
+    let p1 = Pair { first: "rust", second: 2024 };
+    let p2 = Pair { first: '🦀', second: true };
+    let mixed = p1.mix_with(p2);
+
+    let coords = Pair { first: 3.0_f64, second: 4.0_f64 };
+    println!("mixed = {mixed:?}");
+    println!("distance = {}", coords.distance_from_origin());
 }
 ```
 
 ### Expected Output
 
 ```text
-Pair { first: "rust", second: 2024 }
+mixed = Pair { first: "rust", second: true }
+distance = 5
 ```
 
-## Internal Working
+Notice how `Pair<T, U>` handles mixed types (`(&str, i32)`), while `impl Pair<f64, f64>` unlocks domain methods exclusively on float coordinate pairs—without hurting any other `Pair<T, U>` instantiation!
 
-`rustc` performs **monomorphization**: it generates specialized concrete machine code for each concrete type combination used, so generics run as fast as hand-written types.
+---
+
+## Internal Working: Monomorphization (Zero-Cost Generics)
+
+Why don't generics slow Rust down at runtime?
+
+At compile time, `rustc` performs **monomorphization**:
+1. It inspects every concrete type instantiation actually used in your program (e.g., `Pair<&str, i32>`, `Pair<f64, f64>`, `Option<i32>`, `Option<String>`).
+2. It stamps out specialized machine code and memory layouts for **each distinct concrete combination**—as if you had written `Pair_str_i32` and `Pair_f64_f64` by hand!
+3. Fields sit inline without heap boxing, and the optimizer (LLVM) can constant-fold and inline across every specialized copy.
+
+**Tradeoff to keep in mind:** Heavy generic duplication across huge types can increase compile time and binary size ("code bloat"). When you want smaller code or heterogeneous collections at the cost of a vtable indirection, reach for [Trait Objects (`dyn Trait`)](/docs/generics-traits/trait-objects).
+
+---
+
+## Visual Explanation: Compile-Time Monomorphization
+
+Trace how one generic definition `Pair<T, U>` (or `Option<T>`) expands during compilation into separate specialized machine types:
+
+<TraitAndGenericDiagram kind="monomorphization" />
+
+---
+
+## Const Generics (`[T; N]`)
+
+Rust also lets you parameterize types over **compile-time integer/char/bool constants** using `const N: usize`—powering fixed-size math matrices and ring buffers with zero heap allocation:
+
+```rust
+// Rust 2021
+#[derive(Debug)]
+struct MatrixRow<T, const COLS: usize> {
+    cells: [T; COLS],
+}
+```
+
+---
+
+## Common Mistakes
+
+### 1. Confusing Type Names in Nested Methods
+
+In `impl<T, U> Pair<T, U>`, the method signature `fn mix_with<T, W>(...)` **shadows** the struct's `T` with a completely unrelated method `T`! Always pick fresh generic letters (`V`, `W`) for method-level type parameters.
+
+### 2. Expecting Heterogeneous Elements Inside `Vec<T>`
+
+`vec![Pair { first: 1, second: 2 }, Pair { first: "a", second: "b" }]` fails with `E0308` because `Pair<i32, i32>` and `Pair<&str, &str>` become **two completely distinct concrete types** after monomorphization! Use an `enum` or `Box<dyn Trait>` when mixing concrete types in one collection.
+
+---
+
+## Practical Applications
+
+- **Zero-overhead wrappers:** `Pin<P>`, `ManuallyDrop<T>`, `NonNull<T>`, and `Box<T>` wrap arbitrary types without losing inline layout optimization.
+- **Typed builders & state machines:** `Client<Authenticated>` vs `Client<Unauthenticated>` enforce API protocols purely at compile time using phantom type parameters (`PhantomData<S>`).
+
+---
+
+## Exercises
+
+1. Define a generic `enum Tree<T> { Leaf(T), Node(Box<Tree<T>>, Box<Tree<T>>) }` and construct a small 3-leaf tree of `i32`.
+2. Add an `impl<T: Clone> Pair<T, T>` block containing `fn duplicate_first(&self) -> Pair<T, T>` and observe it only compiles when both fields share the same `Clone` type.
+
+<KnowledgeCheck
+  question="Why do Rust generic structs like `Option<u64>` and `Pair<f64, f64>` incur zero runtime polymorphism overhead compared to hand-written structs?"
+  options={[
+    "Rust uses a JIT compiler at runtime to inline generics",
+    "`rustc` monomorphizes generics at compile time, generating concrete specialized layouts and functions for each concrete type combination used",
+    "All generic values are automatically stored as heap `Box<dyn Any>` pointers",
+    "Generics bypass type checking during compilation"
+  ]}
+  answer={1}
+  explanation="Monomorphization stamps out concrete types and functions for every concrete substitution used in the binary, giving identical memory layout and speed to hand-written concrete code."
+  conceptLink="/docs/generics-traits/generic-functions"
+  conceptLabel="Next: Generic Functions"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "Generics parameterize structs, enums, and `impl` blocks over types (`<T>`) and constants (`<const N: usize>`).",
+    "Monomorphization produces specialized machine code per concrete instantiation with zero runtime dispatch cost.",
+    "You can write separate specialized `impl` blocks (like `impl Pair<f64, f64>`) alongside general `impl<T, U>` blocks.",
+    "Two instantiations like `Pair<i32, i32>` and `Pair<&str, &str>` are distinct types after compilation."
+  ]}
+/>
+
+**Next:** [Generic Functions](/docs/generics-traits/generic-functions) · [Traits](/docs/generics-traits/traits) · **Reference:** [The Rust Book Ch. 10.1](https://doc.rust-lang.org/book/ch10-01-syntax.html)
