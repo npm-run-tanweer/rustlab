@@ -48,14 +48,14 @@ export function LandingHeader() {
         </nav>
 
         <div className="flex items-center gap-2 shrink-0">
-          <ThemeToggleButton />
+          <ThemeToggleButton className="hidden md:inline-flex" />
           <GitHubStarLink />
           <Link
             href="/lab"
-            className="inline-flex h-[40px] items-center gap-1.5 rounded-[10px] border border-[#b93810] bg-accent px-3.5 text-[13px] font-medium text-white no-underline shadow-[inset_0_1px_0_#ffffff33,0_1px_2px_#43140730] transition-transform duration-150 hover:bg-accent-hover active:scale-[0.97]"
+            className="hidden md:inline-flex h-[40px] items-center gap-1.5 rounded-[10px] border border-[#b93810] bg-accent px-3.5 text-[13px] font-medium text-white no-underline shadow-[inset_0_1px_0_#ffffff33,0_1px_2px_#43140730] transition-transform duration-150 hover:bg-accent-hover active:scale-[0.97]"
           >
             <span>Open lab</span>
-            <Icon name="arrow-up-right" size={14} className="max-[400px]:hidden" />
+            <Icon name="arrow-up-right" size={14} />
           </Link>
           <button
             type="button"
@@ -84,6 +84,18 @@ export function LandingHeader() {
               {item.label}
             </Link>
           ))}
+
+          <div className="mt-2 pt-3 border-t border-border-primary flex items-center gap-2.5">
+            <ThemeToggleButton />
+            <Link
+              href="/lab"
+              onClick={() => setMobileOpen(false)}
+              className="flex-1 inline-flex h-[40px] items-center justify-center gap-1.5 rounded-[10px] border border-[#b93810] bg-accent px-3.5 text-[13px] font-medium text-white no-underline shadow-[inset_0_1px_0_#ffffff33,0_1px_2px_#43140730] transition-transform duration-150 hover:bg-accent-hover active:scale-[0.97]"
+            >
+              <span>Open lab</span>
+              <Icon name="arrow-up-right" size={14} />
+            </Link>
+          </div>
         </nav>
       )}
     </header>

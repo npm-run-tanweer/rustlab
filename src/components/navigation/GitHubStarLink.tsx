@@ -186,7 +186,7 @@ export function GitHubStarLink({ compact = false }: GitHubStarLinkProps) {
         </motion.span>
       </span>
 
-      <span className="pr-3 tabular-nums max-[420px]:hidden">
+      <span className="pr-3 tabular-nums">
         {hasMilestone ? (stars as number).toLocaleString() : 'Star'}
       </span>
     </a>

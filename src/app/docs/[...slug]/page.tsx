@@ -3,6 +3,7 @@ import { notFound } from 'next/navigation';
 import type { Metadata } from 'next';
 import { isValidElement, type ReactNode } from 'react';
 import { compileMDX } from 'next-mdx-remote/rsc';
+import remarkGfm from 'remark-gfm';
 import fs from 'fs';
 import path from 'path';
 import { DocLayout } from '@/components/layouts/DocLayout';
@@ -12,6 +13,14 @@ import { CalloutComponent } from '@/components/ui/Callout';
 import { Icon } from '@/components/ui/Icon';
 import { Ferris } from '@/components/ui/Ferris';
 import { MdxPre } from '@/components/ui/MdxPre';
+import {
+  Table,
+  TableHeader,
+  TableBody,
+  TableRow,
+  TableHead,
+  TableCell,
+} from '@/components/ui/table';
 import { LearningCurveChart } from '@/components/charts/RustAreaCharts';
 import type { TocItem } from '@/types/documentation';
 
@@ -83,15 +92,12 @@ const components = {
   blockquote: (props: React.QuoteHTMLAttributes<HTMLQuoteElement>) => (
     <blockquote {...props} className="border-l-4 border-accent pl-4 italic text-text-secondary my-4" />
   ),
-  table: (props: React.TableHTMLAttributes<HTMLTableElement>) => (
-    <table {...props} className="w-full border-collapse mb-6" />
-  ),
-  th: (props: React.ThHTMLAttributes<HTMLTableCellElement>) => (
-    <th {...props} className="text-left p-3 font-medium border-b border-border-primary text-text-primary" />
-  ),
-  td: (props: React.TdHTMLAttributes<HTMLTableCellElement>) => (
-    <td {...props} className="p-3 border-b border-border-primary text-text-secondary" />
-  ),
+  table: Table,
+  thead: TableHeader,
+  tbody: TableBody,
+  tr: TableRow,
+  th: TableHead,
+  td: TableCell,
   hr: (props: React.HTMLAttributes<HTMLHRElement>) => (
     <hr {...props} className="border-border-primary my-8" />
   ),
@@ -221,7 +227,12 @@ export default async function DocPage({ params }: DocPageProps) {
   const { content: mdxContent } = await compileMDX({
     source: content,
     components,
-    options: { parseFrontmatter: true },
+    options: {
+      parseFrontmatter: true,
+      mdxOptions: {
+        remarkPlugins: [remarkGfm],
+      },
+    },
   });
 
   return (
