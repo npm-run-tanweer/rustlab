@@ -1,0 +1,45 @@
+# Functions
+
+Functions are declared with `fn`. Rust is an expression-based language, meaning the final expression without a semicolon becomes the return value.
+
+## Parameters, Statements, and Expressions
+
+```rust
+fn add_scaled(a: i32, b: i32, scale: i32) -> i32 {
+    let sum = a + b; // statement (ends with ;)
+    sum * scale      // expression (returned implicitly)
+}
+
+fn main() {
+    let block_val = {
+        let base = 4;
+        base * 3
+    };
+    println!("add_scaled = {}, block = {}", add_scaled(2, 3, 4), block_val);
+}
+```
+
+### Expected Output
+
+```text
+add_scaled = 20, block = 12
+```
+
+## Internal Working
+
+Every parameter type and non-`()` return type must be explicitly annotated at function boundaries so `rustc` can type-check callers and callees independently without whole-program type inference.
+
+## Common Mistakes
+
+Adding a trailing semicolon to the return expression turns it into a `()` statement:
+
+```rust
+fn square(x: i32) -> i32 {
+    x * x; // error[E0308]: expected `i32`, found `()`
+}
+```
+
+## Key Takeaways
+
+- Omit the trailing semicolon on the final expression to return it.
+- Explicit parameter and return types keep module interfaces crystal clear.

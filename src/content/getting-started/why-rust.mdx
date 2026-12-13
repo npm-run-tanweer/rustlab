@@ -1,0 +1,115 @@
+# Why Rust?
+
+Understanding *why* Rust exists helps you appreciate *how* it works.
+
+## The Problem Space
+
+Systems programming has historically meant choosing between:
+
+| Language | Memory Safety | Performance | Concurrency |
+|----------|---------------|-------------|-------------|
+| C/C++ | ❌ Manual | ✅ Native | ❌ Data races |
+| Java/C# | ✅ GC | ⚠️ Runtime overhead | ⚠️ GC pauses |
+| Go | ✅ GC | ⚠️ Runtime overhead | ✅ Goroutines |
+| Rust | ✅ Compile-time | ✅ Native | ✅ Fearless |
+
+## Memory Safety Without Garbage Collection
+
+Rust's key innovation: **ownership system enforced at compile time**.
+
+```rust
+fn main() {
+    let s1 = String::from("hello");
+    let s2 = s1;        // Ownership MOVED to s2
+    // println!("{}", s1);  // ❌ Compile error: value borrowed here after move
+    println!("{}", s2);  // ✅ Works fine
+}
+```
+
+No runtime cost. No garbage collector. The compiler proves memory safety.
+
+## Fearless Concurrency
+
+Data races are **compile errors**, not runtime bugs.
+
+```rust
+use std::thread;
+use std::sync::{Arc, Mutex};
+
+fn main() {
+    let counter = Arc::new(Mutex::new(0));
+    let mut handles = vec![];
+
+    for _ in 0..10 {
+        let counter = Arc::clone(&counter);
+        let handle = thread::spawn(move || {
+            let mut num = counter.lock().unwrap();
+            *num += 1;
+        });
+        handles.push(handle);
+    }
+
+    for handle in handles {
+        handle.join().unwrap();
+    }
+
+    println!("Result: {}", *counter.lock().unwrap());  // Always 10
+}
+```
+
+The type system prevents:
+- Accessing data without holding the lock
+- Sending non-`Send` types between threads
+- Sharing non-`Sync` types across threads
+
+## Zero-Cost Abstractions
+
+> "What you don't use, you don't pay for. And further: What you do use, you couldn't hand code any better." — Bjarne Stroustrup
+
+Rust's abstractions compile away:
+
+```rust
+// High-level iterator code
+let sum: i32 = (1..=100).filter(|x| x % 2 == 0).sum();
+
+// Compiles to essentially this assembly:
+// mov eax, 2550
+// ret
+```
+
+## Real-World Impact
+
+### Firefox Quantum
+Mozilla replaced C++ CSS engine with Rust (Stylo):
+- **2x faster** page loads
+- **Zero** security-critical bugs in Rust code
+- Parallel styling across all CPU cores
+
+### Discord
+Moved Go services to Rust:
+- **10x latency reduction** (ms → μs)
+- Eliminated GC pauses during voice processing
+- Reduced memory usage by 90%
+
+### Cloudflare
+Workers runtime in Rust:
+- Sub-millisecond cold starts
+- Handles millions of requests/second
+- Memory safe by construction
+
+## When NOT to Use Rust
+
+- **Rapid prototyping** → Python, JavaScript
+- **Simple CRUD apps** → Go, Node.js, Rails
+- **Team with no systems experience** → Steep learning curve
+- **Heavy GUI apps** → Ecosystem still maturing
+
+## The Learning Curve
+
+<LearningCurveChart />
+
+Rust requires upfront investment. The payoff: **correctness by default**.
+
+## Next: Installation
+
+Let's [install Rust](/docs/getting-started/installation) and verify your setup.

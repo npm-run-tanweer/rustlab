@@ -1,0 +1,377 @@
+import { Callout } from '@/components/ui/Callout';
+import { CodeBlock } from '@/components/ui/CodeBlock';
+
+# Cargo — Build System & Package Manager
+
+Cargo is Rust's build system, package manager, and task runner. It handles compilation, dependencies, testing, and publishing.
+
+## Project Structure
+
+A typical Cargo project:
+
+```
+my-project/
+├── Cargo.toml          # Manifest (required)
+├── Cargo.lock          # Locked dependencies (generated)
+├── src/
+│   ├── main.rs         # Binary crate root
+│   └── lib.rs          # Library crate root
+├── tests/              # Integration tests
+├── examples/           # Example binaries
+├── benches/            # Benchmarks
+└── .cargo/
+    └── config.toml     # Local config (optional)
+```
+
+## Cargo.toml — The Manifest
+
+```toml
+[package]
+name = "my-project"
+version = "0.1.0"
+edition = "2021"
+authors = ["Your Name <you@example.com>"]
+description = "A brief description"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/user/repo"
+documentation = "https://docs.rs/my-project"
+readme = "README.md"
+keywords = ["cli", "tool"]
+categories = ["command-line-utilities"]
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+tokio = { version = "1.0", features = ["full"] }
+reqwest = "0.11"
+
+[dev-dependencies]
+pretty_assertions = "1.0"
+tokio-test = "0.4"
+
+[build-dependencies]
+cc = "1.0"
+
+[features]
+default = ["std"]
+std = ["serde/std", "tokio/std"]
+async = ["tokio/async"]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+
+[workspace]
+members = ["crate-a", "crate-b"]
+resolver = "2"
+```
+
+### Key Sections
+
+| Section | Purpose |
+|---------|---------|
+| `[package]` | Metadata (name, version, edition) |
+| `[dependencies]` | Runtime dependencies |
+| `[dev-dependencies]` | Test/benchmark/example deps |
+| `[build-dependencies]` | Build script deps |
+| `[features]` | Conditional compilation flags |
+| `[profile.*]` | Build profiles (dev, release, test, bench) |
+| `[workspace]` | Multi-crate projects |
+| `[patch]` | Override dependencies |
+| `[replace]` | Replace dependencies |
+
+## Dependency Specification
+
+```toml
+# From crates.io (latest compatible)
+rand = "0.8"
+
+# Exact version
+rand = "=0.8.5"
+
+# Version range
+rand = ">=0.8, <0.9"
+
+# Caret requirements (default, SemVer compatible)
+rand = "^0.8.5"  # >=0.8.5, <0.9.0
+
+# Tilde requirements (patch only)
+rand = "~0.8.5"  # >=0.8.5, <0.8.6
+
+# Wildcard
+rand = "0.8.*"
+
+# Git repository
+regex = { git = "https://github.com/rust-lang/regex" }
+regex = { git = "https://github.com/rust-lang/regex", branch = "main" }
+regex = { git = "https://github.com/rust-lang/regex", tag = "1.5.0" }
+regex = { git = "https://github.com/rust-lang/regex", rev = "abc123" }
+
+# Local path
+my-crate = { path = "../my-crate" }
+
+# With features
+serde = { version = "1.0", features = ["derive"] }
+tokio = { version = "1.0", features = ["full", "macros"] }
+
+# Optional dependency
+rayon = { version = "1.5", optional = true }
+
+# Platform-specific
+[target.'cfg(windows)'.dependencies]
+winapi = "0.3"
+```
+
+## Common Commands
+
+### Project Management
+
+```bash
+# New binary project
+cargo new my-app
+
+# New library project
+cargo new --lib my-lib
+
+# Initialize in existing directory
+cargo init
+cargo init --lib
+```
+
+### Building
+
+```bash
+# Debug build
+cargo build
+
+# Release build (optimized)
+cargo build --release
+
+# Check only (no codegen, fast)
+cargo check
+
+# Build specific target
+cargo build --target x86_64-pc-windows-gnu
+```
+
+### Running
+
+```bash
+# Run binary
+cargo run
+
+# Run with args
+cargo run -- --help
+
+# Run example
+cargo run --example my_example
+
+# Run specific binary (multi-binary)
+cargo run --bin my_binary
+```
+
+### Testing
+
+```bash
+# Run all tests
+cargo test
+
+# Run specific test
+cargo test test_name
+
+# Run with output
+cargo test -- --nocapture
+
+# Run integration tests only
+cargo test --test integration_test
+
+# Run doc tests
+cargo test --doc
+```
+
+### Dependencies
+
+```bash
+# Add dependency (cargo-edit)
+cargo add serde --features derive
+
+# Add dev dependency
+cargo add --dev pretty_assertions
+
+# Update lockfile
+cargo update
+
+# Update specific crate
+cargo update -p serde
+
+# List dependencies
+cargo tree
+cargo tree -d  # Show duplicates
+```
+
+### Formatting & Linting
+
+```bash
+# Format code
+cargo fmt
+
+# Check formatting
+cargo fmt -- --check
+
+# Lint
+cargo clippy
+
+# Lint with all warnings
+cargo clippy -- -D warnings
+```
+
+### Documentation
+
+```bash
+# Build docs
+cargo doc
+
+# Build + open
+cargo doc --open
+
+# Include private items
+cargo doc --document-private-items
+```
+
+### Publishing
+
+```bash
+# Dry run
+cargo publish --dry-run
+
+# Publish to crates.io
+cargo publish
+
+# Yank version
+cargo yank --vers 1.0.0
+```
+
+## Build Profiles
+
+Configure optimization per profile in `Cargo.toml`:
+
+```toml
+[profile.dev]
+opt-level = 0
+debug = true
+overflow-checks = true
+
+[profile.release]
+opt-level = 3
+debug = false
+lto = true
+codegen-units = 1
+panic = "abort"
+
+[profile.test]
+opt-level = 0
+debug = true
+
+[profile.bench]
+opt-level = 3
+debug = false
+```
+
+| Profile | Use Case | Default Opt |
+|---------|----------|-------------|
+| `dev` | `cargo build` | 0 |
+| `release` | `cargo build --release` | 3 |
+| `test` | `cargo test` | 0 |
+| `bench` | `cargo bench` | 3 |
+
+## Workspaces
+
+For multi-crate projects:
+
+```toml
+# Root Cargo.toml
+[workspace]
+members = [
+    "core",
+    "cli",
+    "server",
+]
+resolver = "2"
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+tokio = { version = "1.0", features = ["full"] }
+
+# Member Cargo.toml
+[package]
+name = "my-core"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
+tokio = { workspace = true }
+```
+
+Benefits:
+- Single `Cargo.lock`
+- Shared target directory
+- Cross-crate dependency management
+- Atomic publishing
+
+## Useful Flags
+
+| Flag | Description |
+|------|-------------|
+| `--verbose` / `-v` | Verbose output |
+| `--quiet` / `-q` | Minimal output |
+| `--color=auto/always/never` | Color control |
+| `--frozen` / `--locked` | Require lockfile unchanged |
+| `--offline` | No network access |
+| `-j N` / `--jobs N` | Parallel jobs |
+
+## cargo-check vs cargo-build
+
+```bash
+# Fast type-checking only
+cargo check
+
+# Full compilation
+cargo build
+```
+
+<Callout type="tip" title="Use cargo check in development loop">
+`cargo check` is 2-5x faster than `cargo build`. Use it while writing code; only run `cargo build`/`cargo run` when you need to execute.
+</Callout>
+
+## Environment Variables
+
+| Variable | Purpose |
+|----------|---------|
+| `CARGO_HOME` | Cargo home directory (~/.cargo) |
+| `RUSTUP_HOME` | Rustup home (~/.rustup) |
+| `CARGO_TARGET_DIR` | Build output directory |
+| `RUSTFLAGS` | Flags passed to rustc |
+| `CARGO_INCREMENTAL` | Enable/disable incremental compilation |
+| `CARGO_NET_RETRY` | Network retry count |
+
+## Summary
+
+| Task | Command |
+|------|---------|
+| New project | `cargo new name` |
+| Build debug | `cargo build` |
+| Build release | `cargo build --release` |
+| Type-check | `cargo check` |
+| Run | `cargo run` |
+| Test | `cargo test` |
+| Format | `cargo fmt` |
+| Lint | `cargo clippy` |
+| Docs | `cargo doc --open` |
+| Add dep | `cargo add crate` |
+| Update deps | `cargo update` |
+
+## Next Steps
+
+Create [Your First Project](/docs/getting-started/first-project) — a complete CLI application.

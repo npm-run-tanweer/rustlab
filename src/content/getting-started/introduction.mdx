@@ -1,0 +1,75 @@
+# Introduction
+
+Rust is a systems programming language that runs blazingly fast, prevents segfaults, and guarantees thread safety.
+
+## Why Rust?
+
+Rust was designed to solve a fundamental problem in systems programming: **memory safety without garbage collection**.
+
+Traditional languages force you to choose:
+- **C/C++**: Manual memory management → fast but prone to memory bugs
+- **Java/Go/Python**: Garbage collection → safe but unpredictable latency
+
+Rust introduces a third option: **ownership with compile-time checks**.
+
+## The Three Pillars
+
+### 1. Performance
+Rust compiles to native code with zero-cost abstractions. No runtime, no garbage collector, no virtual machine overhead.
+
+```rust
+// Zero-cost abstraction: this compiles to the same assembly as a hand-written loop
+fn sum(numbers: &[i32]) -> i32 {
+    numbers.iter().sum()
+}
+```
+
+### 2. Reliability
+The borrow checker catches entire classes of bugs at compile time:
+- Use-after-free
+- Double-free
+- Data races
+- Null pointer dereferences (via `Option<T>`)
+
+### 3. Productivity
+Modern tooling makes Rust practical:
+- **Cargo**: Package manager and build tool
+- **rust-analyzer**: IDE support with type hints, refactoring, diagnostics
+- **rustfmt**: Automatic code formatting
+- **Clippy**: Extensive lints for idiomatic code
+
+## Who Uses Rust?
+
+- **Mozilla**: Firefox components (Stylo, WebRender)
+- **Microsoft**: Azure infrastructure, Windows components
+- **Amazon**: Firecracker, Lambda, Bottlerocket
+- **Google**: Android, Fuchsia, internal services
+- **Cloudflare**: Workers runtime, DNS, QUIC
+- **Discord**: Gateway, voice infrastructure
+- **Dropbox**: File synchronization engine
+
+## What You'll Learn
+
+This documentation covers Rust from fundamentals to advanced systems programming:
+
+| Level | Topics |
+|-------|--------|
+| **Getting Started** | Installation, Cargo, first project |
+| **Fundamentals** | Variables, types, functions, control flow |
+| **Ownership** | Move semantics, borrowing, lifetimes |
+| **Data Structures** | Structs, enums, collections, pattern matching |
+| **Error Handling** | `Result`, `Option`, `?` operator, custom errors |
+| **Generics & Traits** | Polymorphism, trait bounds, associated types |
+| **Advanced** | Smart pointers, closures, iterators, macros, unsafe |
+| **Concurrency** | Threads, channels, async/await, Tokio |
+| **Systems** | Memory layout, FFI, profiling, WebAssembly |
+
+## Prerequisites
+
+- Basic programming experience (any language)
+- Familiarity with command line
+- No systems programming background required
+
+## Next Steps
+
+Let's start by [installing Rust](/docs/getting-started/installation) and creating your first project.

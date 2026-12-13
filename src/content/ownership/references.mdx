@@ -1,0 +1,36 @@
+# References and Borrowing
+
+A **reference** (`&T`) lets you inspect a value without taking ownership of it. Creating a reference is called **borrowing**.
+
+## Shared Borrows
+
+```rust
+fn byte_len(s: &str) -> usize {
+    s.len()
+}
+
+fn main() {
+    let title = String::from("RustLab");
+    let len = byte_len(&title);
+    println!("'{title}' has {len} bytes");
+}
+```
+
+### Expected Output
+
+```text
+'RustLab' has 7 bytes
+```
+
+## Internal Working
+
+A reference is a non-null, properly aligned pointer guaranteed by the borrow checker to outlive no owner. References do not run `Drop` when they go out of scope because they never own the referent.
+
+## Common Mistakes
+
+Trying to mutate through an immutable reference `&T`—use `&mut T` when mutation is needed.
+
+## Key Takeaways
+
+- `&T` grants shared, read-only access without moving ownership.
+- Multiple `&T` references can coexist simultaneously.

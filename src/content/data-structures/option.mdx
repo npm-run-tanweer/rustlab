@@ -1,0 +1,34 @@
+# `Option<T>`
+
+Rust has no `null`. Optional or missing values are represented explicitly by `Option<T>` (`Some(T)` or `None`).
+
+## Safe Unwrapping & Combinators
+
+```rust
+fn find_user(id: u32) -> Option<&'static str> {
+    match id {
+        1 => Some("Ferris"),
+        _ => None,
+    }
+}
+
+fn main() {
+    let u1 = find_user(1).unwrap_or("Guest");
+    let u2 = find_user(9).map(|n| n.to_uppercase()).unwrap_or_else(|| "NONE".into());
+    println!("u1={u1}, u2={u2}");
+}
+```
+
+### Expected Output
+
+```text
+u1=Ferris, u2=NONE
+```
+
+## Internal Working
+
+Because `Option<T>` is a distinct type from `T`, the compiler forces every caller to handle the `None` case before accessing the inner `T`.
+
+## Key Takeaways
+
+- Avoid `.unwrap()` in production; prefer `?`, `match`, `unwrap_or`, or `if let`.

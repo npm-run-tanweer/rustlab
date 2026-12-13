@@ -1,0 +1,39 @@
+# Ownership Rules
+
+All of Rust's memory safety guarantees flow from three concise rules verified by the compiler before your program ever runs.
+
+## The Three Rules
+
+1. Each value in Rust has a **single owner**.
+2. There can only be **one owner at a time**.
+3. When the owner goes **out of scope**, the value is **dropped**.
+
+```rust
+fn take_ownership(text: String) {
+    println!("Owned inside function: {text}");
+} // text is dropped here
+
+fn main() {
+    let note = String::from("Ferris rules");
+    take_ownership(note);
+    // note is no longer valid here
+}
+```
+
+### Expected Output
+
+```text
+Owned inside function: Ferris rules
+```
+
+## Internal Working
+
+Because only one binding owns a `String` buffer at any moment, Rust guarantees the heap buffer can never be freed twice (preventing double-free vulnerabilities).
+
+## Common Mistakes
+
+Passing an owned `String` into a helper function when you still need it in `main()`—instead, pass a shared reference `&str` or `&String`.
+
+## Key Takeaways
+
+- Single owner + deterministic drop eliminates double-frees and memory leaks of owned values.

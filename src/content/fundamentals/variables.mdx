@@ -1,0 +1,45 @@
+# Variables and Mutability
+
+In Rust, variable bindings are **immutable by default**. This design nudges code toward predictable state transitions and makes concurrent sharing safer.
+
+## Immutable vs Mutable Bindings
+
+Use `let` for immutable bindings and `let mut` when a binding needs to be reassigned or mutated in place.
+
+```rust
+fn main() {
+    let fixed = 10;
+    let mut counter = 0;
+    counter += fixed;
+    println!("fixed = {fixed}, counter = {counter}");
+}
+```
+
+### Expected Output
+
+```text
+fixed = 10, counter = 10
+```
+
+## Internal Working
+
+`rustc` tracks mutability at compile time in the MIR (Mid-level Intermediate Representation). There is zero runtime penalty for `mut`—it simply enables assignments and `&mut` borrows during borrow checking.
+
+## Common Mistakes
+
+Reassigning an immutable binding triggers **E0384**:
+
+```rust
+let x = 5;
+x = 6; // error[E0384]: cannot assign twice to immutable variable `x`
+```
+
+## Practical Exercise
+
+Declare an immutable `base_port` set to `8080` and a mutable `attempts` counter starting at `0`, increment it twice, and print both values.
+
+## Key Takeaways
+
+- Bindings default to immutable with `let`.
+- Opt into mutation explicitly with `let mut`.
+- Immutability is enforced at compile time with zero runtime cost.

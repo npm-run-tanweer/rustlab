@@ -1,0 +1,211 @@
+import { Callout } from '@/components/ui/Callout';
+import { CodeBlock } from '@/components/ui/CodeBlock';
+
+# Setting Up Your Environment
+
+Before writing Rust code, you need a working development environment. This chapter covers editor setup, tooling, and productivity tips.
+
+## Editor and IDE Support
+
+Rust has excellent editor integration through **rust-analyzer**, the official Language Server Protocol (LSP) implementation.
+
+### VS Code (Recommended)
+
+1. Install [VS Code](https://code.visualstudio.com/)
+2. Install the **rust-analyzer** extension (not the deprecated "Rust" extension)
+3. Optionally install **Even Better TOML** for Cargo.toml editing
+4. Optionally install **Error Lens** for inline diagnostics
+
+<Callout type="info" title="rust-analyzer vs Rust extension">
+The old "Rust" extension (by Kalita Alexandru) is deprecated. Use **rust-analyzer** (by rust-analyzer team) for the best experience.
+</Callout>
+
+### Other Editors
+
+| Editor | Setup |
+|--------|-------|
+| **Neovim** | `nvim-lspconfig` + `rust-tools.nvim` or `rustaceanvim` |
+| **Helix** | Built-in rust-analyzer support |
+| **Zed** | Built-in Rust support |
+| **IntelliJ/RustRover** | Install Rust plugin |
+| **Sublime Text** | LSP + rust-analyzer |
+| **Emacs** | `lsp-mode` + `rustic` |
+
+## Essential Tools
+
+### rustup (Toolchain Manager)
+
+`rustup` manages multiple Rust toolchains and components:
+
+```bash
+# Install/update rustup
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+
+# List installed toolchains
+rustup show
+
+# Switch default toolchain
+rustup default stable
+
+# Add nightly toolchain
+rustup toolchain install nightly
+
+# Add components
+rustup component add rustfmt clippy rust-analyzer
+```
+
+### cargo (Build System & Package Manager)
+
+Cargo handles building, testing, dependency management, and more:
+
+```bash
+# Check version
+cargo --version
+
+# Create new project
+cargo new my-project
+cargo new --lib my-library
+
+# Build (debug)
+cargo build
+
+# Build (release)
+cargo build --release
+
+# Run
+cargo run
+
+# Test
+cargo test
+
+# Check (type-check only, faster)
+cargo check
+
+# Format
+cargo fmt
+
+# Lint
+cargo clippy
+
+# Update dependencies
+cargo update
+```
+
+<Callout type="tip" title="Use cargo check during development">
+`cargo check` runs type-checking without code generation. It's significantly faster than `cargo build` for iteration.
+</Callout>
+
+## Productivity Tools
+
+### cargo-watch (Auto-rebuild on changes)
+
+```bash
+cargo install cargo-watch
+
+# Auto-run tests on file changes
+cargo watch -x test
+
+# Auto-run with arguments
+cargo watch -x "run -- --help"
+```
+
+### cargo-edit (Manage dependencies from CLI)
+
+```bash
+cargo install cargo-edit
+
+# Add dependency
+cargo add serde --features derive
+
+# Add dev-dependency
+cargo add --dev pretty_assertions
+
+# Upgrade dependency
+cargo upgrade
+```
+
+### cargo-audit (Security auditing)
+
+```bash
+cargo install cargo-audit
+cargo audit
+```
+
+### cargo-outdated (Check for updates)
+
+```bash
+cargo install cargo-outdated
+cargo outdated
+```
+
+### cargo-tree (Dependency visualization)
+
+```bash
+cargo install cargo-tree
+cargo tree
+cargo tree -i serde  # Show why serde is included
+```
+
+## Configuration
+
+### Global cargo config
+
+Create `~/.cargo/config.toml`:
+
+```toml
+[build]
+# Use more parallel jobs
+jobs = 4
+
+[target.x86_64-unknown-linux-gnu]
+linker = "clang"
+rustflags = ["-C", "link-arg=-fuse-ld=lld"]
+
+[net]
+# Use git instead of HTTPS for crates.io
+git-fetch-with-cli = true
+```
+
+### Editor-specific settings
+
+**VS Code** (`.vscode/settings.json`):
+
+```json
+{
+  "rust-analyzer.checkOnSave.command": "clippy",
+  "rust-analyzer.cargo.allFeatures": true,
+  "rust-analyzer.inlayHints.typeHints.enable": true,
+  "rust-analyzer.inlayHints.parameterHints.enable": true,
+  "rust-analyzer.completion.postfix.enable": true,
+  "editor.formatOnSave": true,
+  "editor.codeActionsOnSave": {
+    "source.fixAll": "explicit"
+  }
+}
+```
+
+## Verifying Your Setup
+
+Run this quick verification:
+
+```bash
+# Check toolchain
+rustc --version
+cargo --version
+rustup --version
+
+# Create test project
+cargo new verify-setup
+cd verify-setup
+cargo run
+
+# Should print: Hello, world!
+```
+
+<Callout type="success" title="Environment Ready!">
+If `cargo run` prints "Hello, world!", your Rust development environment is fully configured and ready for learning.
+</Callout>
+
+## Next Steps
+
+Now that your environment is set up, let's write your first Rust program in [Hello World](/docs/getting-started/hello-world).

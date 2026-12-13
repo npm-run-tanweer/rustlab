@@ -1,0 +1,36 @@
+# Compound Types
+
+Compound types group multiple values into a single type. Rust has two primitive compound types: **tuples** and **arrays**.
+
+## Tuples and Arrays
+
+```rust
+fn main() {
+    // Tuple: fixed length, heterogeneous types
+    let point: (i32, f64, &str) = (10, 2.5, "origin");
+    let (x, y, label) = point;
+
+    // Array: fixed length, homogeneous type, stack-allocated
+    let primes: [i32; 4] = [2, 3, 5, 7];
+    println!("{label}: ({x}, {y}), first prime = {}", primes[0]);
+}
+```
+
+### Expected Output
+
+```text
+origin: (10, 2.5), first prime = 2
+```
+
+## Internal Working
+
+Both tuples and fixed-size arrays `[T; N]` live inline on the stack with zero heap allocation. Array indexing performs a bounds check at runtime (panicking cleanly on out-of-bounds access instead of reading arbitrary memory).
+
+## Common Mistakes
+
+Indexing out of bounds (`primes[10]`) triggers a panic rather than undefined behavior; prefer `.get(index)` which returns `Option<&T>`.
+
+## Key Takeaways
+
+- Use tuples for fixed heterogeneous groupings and arrays `[T; N]` for fixed homogeneous buffers.
+- Use `.get()` for bounds-safe indexing.

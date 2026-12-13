@@ -1,0 +1,36 @@
+# Mutable References
+
+A **mutable reference** (`&mut T`) grants exclusive write access to a value without transferring ownership.
+
+## Mutating in Place
+
+```rust
+fn append_crab(s: &mut String) {
+    s.push_str(" 🦀");
+}
+
+fn main() {
+    let mut label = String::from("Rust");
+    append_crab(&mut label);
+    println!("{label}");
+}
+```
+
+### Expected Output
+
+```text
+Rust 🦀
+```
+
+## Internal Working
+
+Because `&mut T` is **exclusive** (no other `&T` or `&mut T` to the same value may be active concurrently), the compiler guarantees that mutations never race or invalidate iterators/pointers held elsewhere.
+
+## Common Mistakes
+
+Borrowing the same variable mutably twice at the same time triggers **E0499** (`cannot borrow as mutable more than once at a time`).
+
+## Key Takeaways
+
+- `&mut T` requires a `mut` binding and grants exclusive mutable access.
+- Exclusivity eliminates data races at compile time.

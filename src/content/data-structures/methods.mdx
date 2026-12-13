@@ -1,0 +1,46 @@
+# Methods
+
+Methods are functions defined within an `impl` block associated with a struct or enum.
+
+## `&self`, `&mut self`, and Associated Functions
+
+```rust
+struct Counter {
+    value: u32,
+}
+
+impl Counter {
+    fn new(start: u32) -> Self {
+        Self { value: start }
+    }
+
+    fn increment(&mut self) {
+        self.value += 1;
+    }
+
+    fn get(&self) -> u32 {
+        self.value
+    }
+}
+
+fn main() {
+    let mut c = Counter::new(10);
+    c.increment();
+    println!("Counter = {}", c.get());
+}
+```
+
+### Expected Output
+
+```text
+Counter = 11
+```
+
+## Internal Working
+
+`c.increment()` automatically borrows `c` mutably (`(&mut c).increment()`) via Rust's automatic referencing and dereferencing rules.
+
+## Key Takeaways
+
+- Take `&self` for reads, `&mut self` for mutations, and `self` when consuming the value.
+- Associated functions without `self` (like `Self::new`) act as constructors.

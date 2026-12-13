@@ -1,0 +1,182 @@
+# Installation
+
+Rust is installed and managed via **rustup**, the official Rust toolchain installer. See the official [Install Rust guide](https://rust-lang.org/tools/install/) for the latest platform installers.
+
+## Quick Install
+
+### Linux / macOS / WSL
+
+```bash
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+```
+
+### Windows
+
+Download and run `rustup-init.exe` from [rust-lang.org/tools/install](https://rust-lang.org/tools/install/), or install via `winget`:
+
+```powershell
+winget install Rustlang.Rustup
+```
+
+## Verify Installation
+
+```bash
+rustc --version
+cargo --version
+rustup --version
+```
+
+Expected output:
+```
+rustc 1.80.0 (051478957 2024-07-21)
+cargo 1.80.0 (825e2ac3c 2024-06-15)
+rustup 1.27.1 (54dd3d00c 2024-05-22)
+```
+
+## Platform-Specific Notes
+
+### Windows
+
+**Required**: Microsoft C++ Build Tools
+- Install [Visual Studio Community](https://visualstudio.microsoft.com/vs/community/) with "Desktop development with C++" workload
+- Or install [Build Tools for Visual Studio](https://visualstudio.microsoft.com/downloads/#build-tools-for-visual-studio-2022) only
+
+**WSL 2 (Recommended)**:
+```bash
+wsl --install
+# Then follow Linux instructions inside WSL
+```
+
+### macOS
+
+```bash
+# If you get "command not found" after install
+source "$HOME/.cargo/env"
+
+# For Apple Silicon, ensure Rosetta 2 is installed (for x86_64 targets)
+softwareupdate --install-rosetta
+```
+
+### Linux
+
+```bash
+# Ubuntu/Debian
+sudo apt update && sudo apt install build-essential pkg-config libssl-dev
+
+# Fedora
+sudo dnf install gcc gcc-c++ make pkg-config openssl-devel
+
+# Arch
+sudo pacman -S base-devel pkg-config openssl
+```
+
+## Toolchain Management
+
+```bash
+# Update to latest stable
+rustup update
+
+# Install specific version
+rustup install 1.75.0
+
+# Set default
+rustup default stable
+rustup default 1.75.0
+
+# List installed toolchains
+rustup toolchain list
+
+# Show active toolchain
+rustup show
+```
+
+## Channels
+
+| Channel | Description | Update Frequency |
+|---------|-------------|------------------|
+| **stable** | Production-ready, 6-week releases | Every 6 weeks |
+| **beta** | Next stable, testing | Every 6 weeks |
+| **nightly** | Cutting edge, unstable features | Daily |
+
+```bash
+# Use nightly for a project
+rustup override set nightly
+
+# Use nightly globally
+rustup default nightly
+```
+
+## Components
+
+```bash
+# Add components
+rustup component add rustfmt      # Code formatter
+rustup component add clippy       # Linter
+rustup component add rust-src     # Standard library source
+rustup component add rust-analyzer # Language server
+
+# List components
+rustup component list
+```
+
+## IDE Setup
+
+### VS Code (Recommended)
+
+1. Install [rust-analyzer](https://marketplace.visualstudio.com/items?itemName=rust-lang.rust-analyzer)
+2. Disable the official "Rust" extension (deprecated)
+3. Enable `rust-analyzer.inlayHints.enable` for type hints
+
+### Other Editors
+
+- **IntelliJ/RustRover**: Built-in Rust support
+- **Neovim**: [rustaceanvim](https://github.com/mrcjkb/rustaceanvim)
+- **Helix**: Built-in LSP support
+- **Zed**: Built-in Rust support
+
+## Troubleshooting
+
+### `rustc: command not found`
+
+```bash
+# Add to shell config (.bashrc, .zshrc, .config/fish/config.fish)
+source "$HOME/.cargo/env"
+
+# Or restart terminal
+exec $SHELL
+```
+
+### Linker errors on Linux
+
+```bash
+# Install mold (faster linker)
+sudo apt install mold        # Ubuntu
+sudo dnf install mold        # Fedora
+sudo pacman -S mold          # Arch
+
+# Configure in .cargo/config.toml
+[target.x86_64-unknown-linux-gnu]
+linker = "clang"
+rustflags = ["-C", "link-arg=-fuse-ld=mold"]
+```
+
+### Slow compilation
+
+```bash
+# Enable sccache (compilation cache)
+cargo install sccache
+export RUSTC_WRAPPER=sccache
+
+# Or use mold linker (see above)
+```
+
+### Permission denied on Windows
+
+Run PowerShell as Administrator:
+```powershell
+Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser
+```
+
+## Next Steps
+
+Now that Rust is installed, let's [set up your environment](/docs/getting-started/environment) with VS Code and rust-analyzer.

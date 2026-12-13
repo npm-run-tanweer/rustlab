@@ -1,0 +1,35 @@
+# Collections: Hash Maps
+
+`HashMap<K, V>` maps keys to values with average O(1) lookup using SipHash (DoS-resistant by default).
+
+## Inserting and `entry` API
+
+```rust
+use std::collections::HashMap;
+
+fn main() {
+    let text = "rust ferris rust crab ferris rust";
+    let mut counts: HashMap<&str, u32> = HashMap::new();
+
+    for word in text.split_whitespace() {
+        *counts.entry(word).or_insert(0) += 1;
+    }
+
+    println!("rust count = {:?}", counts.get("rust"));
+}
+```
+
+### Expected Output
+
+```text
+rust count = Some(3)
+```
+
+## Internal Working
+
+The `.entry(key).or_insert(default)` API performs only one hash lookup and returns a `&mut V` directly into the bucket.
+
+## Key Takeaways
+
+- Keys must implement `Eq + Hash`.
+- Use `.entry()` for clean, single-lookup updates.

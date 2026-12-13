@@ -1,0 +1,43 @@
+# Loops
+
+Rust provides three loop constructs: `loop` (infinite until `break`), `while` (conditional), and `for` (iterator-based).
+
+## `loop`, `while`, `for`, and Labels
+
+```rust
+fn main() {
+    let mut tries = 0;
+    let result = loop {
+        tries += 1;
+        if tries == 3 {
+            break tries * 10;
+        }
+    };
+
+    let mut total = 0;
+    for n in 1..=4 {
+        total += n;
+    }
+
+    println!("loop result = {result}, sum 1..=4 = {total}");
+}
+```
+
+### Expected Output
+
+```text
+loop result = 30, sum 1..=4 = 10
+```
+
+## Internal Working
+
+`loop` can return a value via `break value;` and supports loop labels like `'outer: loop { break 'outer; }` for breaking out of nested loops. `for` desugars into `IntoIterator::into_iter`, eliminating manual index bounds checks.
+
+## Common Mistakes
+
+Using `while idx < arr.len()` when `for item in &arr` is safer, faster (avoids repeated bounds checks), and more idiomatic.
+
+## Key Takeaways
+
+- Prefer `for` over `while` for collections and ranges.
+- Use `loop` when retrying or returning a value via `break`.

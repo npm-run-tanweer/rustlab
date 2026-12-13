@@ -1,0 +1,36 @@
+# Constants
+
+Constants (`const`) are values bound to a name that are evaluated at compile time and cannot be mutated.
+
+## Syntax and Rules
+
+Unlike `let`, `const` **always requires an explicit type annotation** and may be declared in any scope, including module/global scope.
+
+```rust
+const MAX_RETRIES: u32 = 5;
+const TIMEOUT_MS: u64 = 1_500 * 2;
+
+fn main() {
+    println!("Max retries: {MAX_RETRIES}, timeout: {TIMEOUT_MS}ms");
+}
+```
+
+### Expected Output
+
+```text
+Max retries: 5, timeout: 3000ms
+```
+
+## Internal Working
+
+The compiler evaluates constant expressions via CTFE (Compile-Time Function Evaluation) and inlines the resulting literal wherever the constant is used, meaning a `const` has no fixed memory address unless explicitly borrowed.
+
+## Common Mistakes
+
+- **Omitting the type**: `const X = 10;` fails because Rust never infers types for `const` or `static`.
+- **Using runtime values**: `const NOW = std::time::Instant::now();` fails because `const` requires a compile-time constant expression.
+
+## Key Takeaways
+
+- Use `SCREAMING_SNAKE_CASE` and explicit types for `const`.
+- `const` expressions are computed at compile time and inlined.

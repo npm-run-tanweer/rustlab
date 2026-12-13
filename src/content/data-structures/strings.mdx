@@ -1,0 +1,29 @@
+# Collections: Strings
+
+Rust distinguishes between `String` (owned, heap-allocated, UTF-8 buffer) and `&str` (borrowed UTF-8 string slice).
+
+## UTF-8 & Concatenation
+
+```rust
+fn main() {
+    let mut s = String::from("Hello");
+    s.push_str(", Rustacean");
+    let combined = format!("{s}!");
+    println!("{combined} (chars={}, bytes={})", combined.chars().count(), combined.len());
+}
+```
+
+### Expected Output
+
+```text
+Hello, Rustacean! (chars=17, bytes=17)
+```
+
+## Internal Working
+
+Strings are valid UTF-8 byte sequences. Indexing `s[0]` is disallowed because a single `char` can occupy 1 to 4 bytes; iterate with `.chars()` or `.bytes()` instead.
+
+## Key Takeaways
+
+- Prefer `format!` for readable string assembly.
+- Use `.chars()` when counting or iterating Unicode characters.

@@ -1,0 +1,45 @@
+# Pattern Matching
+
+`match`, `if let`, and `let ... else` let you destructure enums, tuples, and structs exhaustively.
+
+## Exhaustive Matching & `if let`
+
+```rust
+enum Status {
+    Ok(u16),
+    Redirect(u16),
+    Error,
+}
+
+fn main() {
+    let res = Status::Ok(200);
+    let label = match res {
+        Status::Ok(code) if code == 200 => "OK",
+        Status::Ok(code) | Status::Redirect(code) => {
+            println!("HTTP {code}");
+            "Handled"
+        }
+        Status::Error => "Failed",
+    };
+
+    let maybe_port: Option<u16> = Some(3000);
+    if let Some(p) = maybe_port {
+        println!("label={label}, port={p}");
+    }
+}
+```
+
+### Expected Output
+
+```text
+label=OK, port=3000
+```
+
+## Internal Working
+
+`rustc` statically proves that `match` covers every possible variant and value; forgetting a branch fails compilation rather than falling through silently.
+
+## Key Takeaways
+
+- `match` is exhaustive and returns a value.
+- Use `if let` or `let ... else` when only one pattern matters.

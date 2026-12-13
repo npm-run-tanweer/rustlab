@@ -1,0 +1,38 @@
+# Shadowing
+
+Shadowing allows you to declare a new variable with the same name as a previous variable using `let`, cleanly transforming values or changing types within a scope.
+
+## Shadowing vs `mut`
+
+```rust
+fn main() {
+    let raw = "  42  ";
+    let raw = raw.trim();
+    let raw: i32 = raw.parse().expect("valid integer");
+    println!("Parsed number: {}", raw + 8);
+}
+```
+
+### Expected Output
+
+```text
+Parsed number: 50
+```
+
+## Internal Working
+
+Each `let` creates a brand-new binding in the symbol table that hides the earlier binding for the remainder of its lexical scope. Unlike `let mut`, shadowing lets you **change the type** (here `&str` -> `i32`) while keeping the final binding immutable.
+
+## Common Mistakes
+
+Trying to change a mutable binding's type without `let`:
+
+```rust
+let mut spaces = "   ";
+spaces = spaces.len(); // error[E0308]: mismatched types (expected `&str`, found `usize`)
+```
+
+## Key Takeaways
+
+- Shadowing requires `let` and creates a new binding.
+- It preserves immutability after transformation and permits type changes.

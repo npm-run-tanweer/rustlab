@@ -1,0 +1,41 @@
+# Slices
+
+A slice (`&[T]` or `&str`) is a fat-pointer view into a contiguous sequence of elements owned by another structure.
+
+## String and Array Slices
+
+```rust
+fn first_word(s: &str) -> &str {
+    match s.find(' ') {
+        Some(idx) => &s[..idx],
+        None => s,
+    }
+}
+
+fn main() {
+    let sentence = String::from("Rust ownership rules");
+    let word = first_word(&sentence);
+    let nums = [10, 20, 30, 40];
+    let middle: &[i32] = &nums[1..3];
+    println!("first word = '{word}', slice = {middle:?}");
+}
+```
+
+### Expected Output
+
+```text
+first word = 'Rust', slice = [20, 30]
+```
+
+## Internal Working
+
+A slice borrows a pointer plus element length `(ptr, len)`—16 bytes on 64-bit platforms—with zero heap allocation. Because `&str` and `&[T]` borrow the source container, the borrow checker keeps the container immutable while slices are alive.
+
+## Common Mistakes
+
+Slicing a `String` in the middle of a multi-byte UTF-8 character panics at runtime; use `.char_indices()` or `.split_whitespace()`.
+
+## Key Takeaways
+
+- Prefer `&str` over `&String` and `&[T]` over `&Vec<T>` in function parameters.
+- Slices borrow portions of data with zero allocations.

@@ -1,0 +1,36 @@
+# Lifetimes
+
+Lifetimes tell the compiler how the scopes of multiple references relate to each other so returned references stay valid.
+
+## Lifetime Annotations
+
+```rust
+fn longest<'a>(x: &'a str, y: &'a str) -> &'a str {
+    if x.len() >= y.len() { x } else { y }
+}
+
+fn main() {
+    let a = String::from("ferris");
+    let b = String::from("crab");
+    println!("Longest: {}", longest(&a, &b));
+}
+```
+
+### Expected Output
+
+```text
+Longest: ferris
+```
+
+## Internal Working
+
+Lifetime parameter `'a` does **not** change how long values live at runtime. It expresses a constraint: the returned reference lives at most as long as the **shorter** of `x` and `y`. Simple single-input functions omit `'a` automatically via **lifetime elision**.
+
+## Common Mistakes
+
+Thinking `'a` extends a variable's runtime lifetime—lifetimes only describe relationships for the borrow checker.
+
+## Key Takeaways
+
+- Lifetimes connect input and output reference validity.
+- `'static` denotes references valid for the entire program duration (e.g., string literals).

@@ -1,0 +1,39 @@
+# Structs
+
+Structs group related fields into named custom types. Rust supports classic named-field structs, tuple structs, and unit-like structs.
+
+## Defining and Instantiating Structs
+
+```rust
+#[derive(Debug)]
+struct CrateInfo {
+    name: String,
+    version: (u8, u8, u8),
+}
+
+struct Color(u8, u8, u8); // tuple struct
+
+fn main() {
+    let pkg = CrateInfo {
+        name: String::from("rustlab"),
+        version: (0, 1, 0),
+    };
+    let rust_orange = Color(224, 72, 25);
+    println!("{pkg:?}, rgb=({}, {}, {})", rust_orange.0, rust_orange.1, rust_orange.2);
+}
+```
+
+### Expected Output
+
+```text
+CrateInfo { name: "rustlab", version: (0, 1, 0) }, rgb=(224, 72, 25)
+```
+
+## Internal Working
+
+Struct fields are stored inline in memory (potentially reordered by `rustc` for optimal alignment unless `#[repr(C)]` is specified).
+
+## Key Takeaways
+
+- Use structs to model domain records with strong types.
+- Use `..other` struct update syntax to reuse remaining fields.

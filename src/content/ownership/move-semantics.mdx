@@ -1,0 +1,38 @@
+# Move Semantics
+
+When you assign a non-`Copy` value like `String` to another variable, Rust **moves** ownership rather than deep-copying the heap buffer.
+
+## Move in Action
+
+```rust
+fn main() {
+    let s1 = String::from("Rust");
+    let s2 = s1; // s1 moves into s2
+    println!("s2 = {s2}");
+}
+```
+
+### Expected Output
+
+```text
+s2 = Rust
+```
+
+## Internal Working
+
+At runtime, `let s2 = s1;` is a shallow 24-byte copy of `(ptr, len, cap)` on the stack, paired with a compile-time invalidation of `s1`. No heap allocation occurs, and only `s2` runs `Drop`.
+
+## Common Mistakes
+
+Using `s1` after moving it triggers **E0382**:
+
+```rust
+let s1 = String::from("Rust");
+let s2 = s1;
+println!("{s1}"); // error[E0382]: borrow of moved value: `s1`
+```
+
+## Key Takeaways
+
+- Moves are shallow stack copies plus compile-time invalidation of the source.
+- Move semantics prevent double-free bugs with zero runtime overhead.

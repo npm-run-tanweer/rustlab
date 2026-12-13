@@ -1,0 +1,33 @@
+# Collections: Vectors
+
+`Vec<T>` is Rust's growable, heap-allocated contiguous array.
+
+## Pushing, Indexing, and Iterating
+
+```rust
+fn main() {
+    let mut scores = vec![10, 20, 30];
+    scores.push(40);
+
+    for s in &mut scores {
+        *s += 5;
+    }
+
+    println!("scores = {scores:?}, third = {:?}", scores.get(2));
+}
+```
+
+### Expected Output
+
+```text
+scores = [15, 25, 35, 45], third = Some(35)
+```
+
+## Internal Working
+
+`Vec<T>` stores `(ptr, len, capacity)` on the stack. When `push` exceeds `capacity`, it allocates a larger contiguous buffer (typically 2x), moves elements over, and frees the old buffer. Borrowing an element prevents pushing until the borrow ends, avoiding dangling pointers after reallocation.
+
+## Key Takeaways
+
+- Use `vec![...]` or `Vec::with_capacity(n)` when size is known.
+- Borrow elements safely with `.get()`.

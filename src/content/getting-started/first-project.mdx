@@ -1,0 +1,77 @@
+# Your First Project
+
+With `rustup` and `cargo` installed, let's create a complete Cargo project, add structure, write unit tests, and run it.
+
+## Creating the Project
+
+```bash
+cargo new greeter
+cd greeter
+```
+
+Cargo generates:
+
+```text
+greeter/
+├── Cargo.toml
+└── src/
+    └── main.rs
+```
+
+## Writing Structured Code
+
+Replace `src/main.rs` with a small program that separates greeting formatting from `main()`:
+
+```rust
+fn format_greeting(name: &str) -> String {
+    format!("Welcome to RustLab, {name}!")
+}
+
+fn main() {
+    let message = format_greeting("Ferris");
+    println!("{message}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_expected_greeting() {
+        assert_eq!(format_greeting("Ferris"), "Welcome to RustLab, Ferris!");
+    }
+}
+```
+
+### Expected Output
+
+```text
+Welcome to RustLab, Ferris!
+```
+
+## Running and Testing
+
+```bash
+cargo run
+cargo test
+```
+
+- `cargo run` compiles `src/main.rs` in debug mode and executes the resulting binary.
+- `cargo test` compiles the `#[cfg(test)]` module and verifies `formats_expected_greeting`.
+
+## Internal Working
+
+1. **Cargo manifest**: `Cargo.toml` defines package metadata, Rust edition (`2021` or `2024`), and crate dependencies.
+2. **Fast type-checking**: Use `cargo check` during active editing to verify borrow checking and types without spending time emitting machine code.
+3. **Release optimization**: Use `cargo build --release` when benchmarking or shipping binaries.
+
+## Common Mistakes
+
+- **Running `rustc main.rs` inside a Cargo project with dependencies**: Always use `cargo run` or `cargo build` so Cargo links crates from `Cargo.toml`.
+- **Forgetting `cargo test`**: Keep unit tests right next to functions in `#[cfg(test)] mod tests`.
+
+## Key Takeaways
+
+- Use `cargo new <name>` for new projects.
+- Prefer `cargo check` for rapid compiler feedback and `cargo test` to verify behavior.
+- Continue to [Variables and Mutability](/docs/fundamentals/variables).

@@ -1,0 +1,36 @@
+# Variable Scope
+
+A scope is the lexical region within a program where a binding is valid.
+
+## Nested Scopes and RAII
+
+```rust
+fn main() {
+    let outer = String::from("outer");
+    {
+        let inner = String::from("inner");
+        println!("{outer} + {inner}");
+    } // inner is dropped here
+    println!("still alive: {outer}");
+} // outer is dropped here
+```
+
+### Expected Output
+
+```text
+outer + inner
+still alive: outer
+```
+
+## Internal Working
+
+Variables are dropped in **reverse order of declaration** (LIFO) at the closing brace `}`. This pattern is called **RAII** (Resource Acquisition Is Initialization) and applies equally to files, sockets, and mutex guards.
+
+## Common Mistakes
+
+Assuming a value dropped inside an inner block remains reachable outside it.
+
+## Key Takeaways
+
+- Scope boundaries deterministically trigger `Drop`.
+- Inner variables are dropped before outer ones.

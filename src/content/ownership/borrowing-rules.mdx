@@ -1,0 +1,42 @@
+# Borrowing Rules
+
+Rust's borrow checker enforces two foundational invariants to eliminate aliasing bugs and data races:
+
+1. At any point in time, you may have **either** one mutable reference (`&mut T`) **or** any number of immutable references (`&T`).
+2. References must **always be valid** (never dangle).
+
+## Non-Lexical Lifetimes (NLL)
+
+```rust
+fn main() {
+    let mut text = String::from("hello");
+    let r1 = &text;
+    let r2 = &text;
+    println!("{r1} and {r2}");
+    // r1 and r2 are never used again after this line
+
+    let r3 = &mut text; // valid! r1 and r2 have ended
+    r3.push_str(", world");
+    println!("{r3}");
+}
+```
+
+### Expected Output
+
+```text
+hello and hello
+hello, world
+```
+
+## Internal Working
+
+With Non-Lexical Lifetimes, a borrow ends at its **last point of use** rather than the end of the enclosing `{` block, making sequential read-then-write code ergonomic and safe.
+
+## Common Mistakes
+
+Using `r1` *after* creating `r3 = &mut text` extends `r1`'s lifetime across `r3`, triggering **E0502**.
+
+## Key Takeaways
+
+- Aliasing (`&T`) and mutability (`&mut T`) are mutually exclusive.
+- Borrows end right after their final use.

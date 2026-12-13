@@ -1,0 +1,33 @@
+# Stack and Heap
+
+Understanding the stack and heap explains **why** Rust treats integers differently from `String` or `Vec<T>`.
+
+## Stack vs Heap Layout
+
+```rust
+fn main() {
+    let count: i32 = 42;                 // 4 bytes directly on the stack
+    let name = String::from("RustLab");  // 24-byte header on stack -> bytes on heap
+    println!("count={count}, name={name}, len={}", name.len());
+}
+```
+
+### Expected Output
+
+```text
+count=42, name=RustLab, len=7
+```
+
+## Internal Working
+
+- **Stack**: Last-In, First-Out, fixed-size frames, ultra-fast pointer bump allocation.
+- **Heap**: Dynamically sized buffers (`String`, `Vec<T>`, `Box<T>`). On the stack, `String` stores `(ptr, len, capacity)`, while the actual UTF-8 bytes live at `ptr` on the heap.
+
+## Common Mistakes
+
+Confusing `String` (heap-allocated, growable, owned) with `&str` (fat pointer `(ptr, len)` borrowing existing UTF-8 bytes).
+
+## Key Takeaways
+
+- Fixed-size `Copy` primitives live purely on the stack.
+- Heap types hold a stack descriptor pointing to heap memory.

@@ -1,0 +1,33 @@
+# What Is Ownership?
+
+Ownership is Rust's defining compile-time discipline for managing memory **without a garbage collector** and **without manual `free()` calls**.
+
+## Why Ownership Matters
+
+Every value in Rust has a single owner. When that owner goes out of scope, Rust deterministically runs `Drop` to free its resources.
+
+```rust
+fn main() {
+    let greeting = String::from("Hello, Ferris!");
+    println!("{greeting}");
+} // greeting is dropped here; heap memory is freed automatically
+```
+
+### Expected Output
+
+```text
+Hello, Ferris!
+```
+
+## Internal Working
+
+Instead of tracking reference counts at runtime or pausing threads for GC sweeps, `rustc` tracks variable lifetimes statically. At every scope exit, the compiler inserts deterministic destructor calls (`Drop::drop`) for initialized values.
+
+## Common Mistakes
+
+Expecting variables assigned to another binding to remain usable without cloning or borrowing (covered next in Move Semantics).
+
+## Key Takeaways
+
+- Ownership delivers C-level memory efficiency with compile-time safety.
+- Cleanup happens deterministically when the owner leaves scope.

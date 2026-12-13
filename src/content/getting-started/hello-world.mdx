@@ -1,0 +1,157 @@
+import { Callout } from '@/components/ui/Callout';
+import { CodeBlock } from '@/components/ui/CodeBlock';
+
+# Hello World
+
+Let's write and understand your first Rust program.
+
+## Creating the Project
+
+```bash
+cargo new hello_world
+cd hello_world
+```
+
+This creates:
+```
+hello_world/
+├── Cargo.toml
+└── src/
+    └── main.rs
+```
+
+## The Code
+
+Open `src/main.rs`:
+
+```rust
+fn main() {
+    println!("Hello, world!");
+}
+```
+
+Run it:
+
+```bash
+cargo run
+```
+
+Output:
+```
+   Compiling hello_world v0.1.0 (...)
+    Finished dev [unoptimized + debuginfo] target(s) in 0.50s
+     Running `target/debug/hello_world`
+Hello, world!
+```
+
+## Anatomy of a Rust Program
+
+### `fn main() { }`
+
+The **entry point** of every Rust executable. No parameters, no return value.
+
+<Callout type="info" title="No semicolon after closing brace">
+Function definitions don't end with semicolons. Only statements inside do.
+</Callout>
+
+### `println!` — Macro, Not Function
+
+The `!` means **macro invocation**. Macros expand at compile time.
+
+```rust
+println!("Hello, world!");           // Basic usage
+println!("Hello, {}!", "world");     // With formatting
+println!("{} + {} = {}", 1, 2, 1+2); // Expressions in placeholders
+```
+
+### String Literals
+
+`"Hello, world!"` is a **string slice** (`&str`) — an immutable reference to UTF-8 data stored in the binary.
+
+## Compile vs Run
+
+| Command | Purpose |
+|---------|---------|
+| `cargo build` | Compile only (debug) |
+| `cargo build --release` | Compile optimized |
+| `cargo check` | Type-check only (fastest) |
+| `cargo run` | Build + run |
+| `cargo test` | Build + run tests |
+
+<Callout type="tip" title="Separate compile and run">
+For faster iteration: `cargo check` while coding, `cargo run` when ready to test.
+</Callout>
+
+## Cargo.toml Explained
+
+```toml
+[package]
+name = "hello_world"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+```
+
+- **name**: Package name (kebab-case, used for binary name)
+- **version**: SemVer version
+- **edition**: Rust edition (2015, 2018, 2021, 2024)
+- **dependencies**: External crates
+
+## Experiment: Modify the Output
+
+Try changing the message:
+
+```rust
+fn main() {
+    println!("Welcome to RustLab!");
+    println!("Learning Rust is fun.");
+    println!("2 + 2 = {}", 2 + 2);
+}
+```
+
+Run with `cargo run` to see the changes.
+
+## Common Errors
+
+### Forgetting the semicolon
+
+```rust
+fn main() {
+    println!("Hello")  // Error: expected `;`
+}
+```
+
+### Mismatched braces
+
+```rust
+fn main() {
+    println!("Hello");
+}  // Missing closing brace for main
+```
+
+### Using `print!` without newline
+
+```rust
+fn main() {
+    print!("Hello");  // No newline, output may not flush
+    print!("World");  // Prints: HelloWorld
+}
+```
+
+Use `println!` for line output, `print!` for inline.
+
+## Summary
+
+| Concept | Syntax |
+|---------|--------|
+| Function | `fn name() { }` |
+| Macro | `macro_name!()` |
+| Print line | `println!("text")` |
+| Print (no newline) | `print!("text")` |
+| Format placeholder | `{}` |
+| Comment | `// line` or `/* block */` |
+
+## Next Steps
+
+Learn about [Cargo](/docs/getting-started/cargo) — Rust's build system and package manager.

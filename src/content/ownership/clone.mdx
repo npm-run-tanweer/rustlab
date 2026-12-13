@@ -1,0 +1,32 @@
+# Clone
+
+When you genuinely need two independent owners of heap-allocated data, call `.clone()`.
+
+## Deep Copying Heap Data
+
+```rust
+fn main() {
+    let original = String::from("Ferris");
+    let duplicate = original.clone();
+    println!("original = {original}, duplicate = {duplicate}");
+}
+```
+
+### Expected Output
+
+```text
+original = Ferris, duplicate = Ferris
+```
+
+## Internal Working
+
+`.clone()` allocates a fresh heap buffer and copies the underlying data, leaving both `original` and `duplicate` responsible for freeing their own buffers when they leave scope. Because allocations are explicit, expensive copies stand out clearly in code review.
+
+## Common Mistakes
+
+Overusing `.clone()` before checking whether borrowing (`&T`) solves the problem without allocating.
+
+## Key Takeaways
+
+- `.clone()` makes heap duplication explicit.
+- Prefer borrowing (`&T`) for read-only access and `.clone()` when independent ownership is required.

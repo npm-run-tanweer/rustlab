@@ -1,0 +1,38 @@
+# Scalar Types
+
+Rust has four primary scalar types representing single values: **integers**, **floating-point numbers**, **booleans**, and **characters**.
+
+## Examples
+
+```rust
+fn main() {
+    let signed: i32 = -42;
+    let unsigned: u64 = 100_000;
+    let ratio: f64 = 3.14159;
+    let active: bool = true;
+    let crab: char = '🦀';
+
+    println!("{signed} | {unsigned} | {ratio:.2} | {active} | {crab}");
+}
+```
+
+### Expected Output
+
+```text
+-42 | 100000 | 3.14 | true | 🦀
+```
+
+## Internal Working
+
+- **Integers**: `i8..i128`, `u8..u128`, plus pointer-sized `isize`/`usize`. In debug builds, Rust inserts integer overflow checks that panic rather than silently wrapping.
+- **Floats**: `f32` and `f64` follow IEEE-754.
+- **`char`**: Always 4 bytes (32-bit Unicode scalar value), unlike C's 1-byte `char`.
+
+## Common Mistakes
+
+Mixing integer widths without explicit casting (`as` or `TryFrom`): `let sum = 1_i32 + 2_i64;` fails compilation because Rust forbids implicit lossy coercions.
+
+## Key Takeaways
+
+- Default integer is `i32`; default float is `f64`.
+- `char` holds any Unicode scalar value in 4 bytes.

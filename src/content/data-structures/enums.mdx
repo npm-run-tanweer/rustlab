@@ -1,0 +1,41 @@
+# Enums
+
+Rust enums are **algebraic sum types**: each variant can carry distinct payloads, modeling states that are mutually exclusive.
+
+## Variants with Payloads
+
+```rust
+enum Event {
+    KeyPress(char),
+    Resize { width: u32, height: u32 },
+    Quit,
+}
+
+fn describe(ev: &Event) {
+    match ev {
+        Event::KeyPress(ch) => println!("Pressed '{ch}'"),
+        Event::Resize { width, height } => println!("Resized to {width}x{height}"),
+        Event::Quit => println!("Quit requested"),
+    }
+}
+
+fn main() {
+    describe(&Event::Resize { width: 936, height: 640 });
+    describe(&Event::KeyPress('r'));
+}
+```
+
+### Expected Output
+
+```text
+Resized to 936x640
+Pressed 'r'
+```
+
+## Internal Working
+
+In memory, an enum occupies the size of its largest variant plus a small discriminant tag (often optimized away via niche optimization, like `Option<&T>` fitting in a single pointer).
+
+## Key Takeaways
+
+- Enums encode illegal states out of existence at the type level.

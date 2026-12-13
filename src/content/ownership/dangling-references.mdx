@@ -1,0 +1,39 @@
+# Dangling References
+
+A dangling reference points to memory that has already been freed. Rust prevents dangling references at compile time.
+
+## Why This Fails vs How to Fix It
+
+```rust
+// Fails: returning &String to a local that gets dropped
+// fn bad() -> &String { let s = String::from("hi"); &s }
+
+// Fix: return the owned String directly (moves ownership out)
+fn make_greeting() -> String {
+    String::from("Hello from Ferris")
+}
+
+fn main() {
+    let msg = make_greeting();
+    println!("{msg}");
+}
+```
+
+### Expected Output
+
+```text
+Hello from Ferris
+```
+
+## Internal Working
+
+When `rustc` checks `-> &String`, it sees the returned reference borrows a local variable whose lifetime ends at the function's closing brace, rejecting it with **E0106** / **E0515**.
+
+## Common Mistakes
+
+Trying to return a reference to a locally constructed `String` or `Vec` instead of returning the owned value.
+
+## Key Takeaways
+
+- Rust guarantees references never outlive the data they point to.
+- Return owned values (`String`, `Vec<T>`) from factory functions.

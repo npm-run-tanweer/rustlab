@@ -1,0 +1,42 @@
+# Control Flow
+
+`if`, `else if`, and `else` control branching in Rust—and because `if` is an **expression**, it can yield values directly.
+
+## `if` as an Expression
+
+```rust
+fn classify(temp_c: i32) -> &'static str {
+    if temp_c < 0 {
+        "freezing"
+    } else if temp_c < 25 {
+        "mild"
+    } else {
+        "warm"
+    }
+}
+
+fn main() {
+    let score = 88;
+    let passed = if score >= 60 { true } else { false };
+    println!("Weather: {}, passed: {passed}", classify(18));
+}
+```
+
+### Expected Output
+
+```text
+Weather: mild, passed: true
+```
+
+## Internal Working
+
+When `if` produces a value, every branch must evaluate to the same type so the compiler can assign a single static type to the expression. Conditions must strictly be `bool`—Rust does not coerce integers or strings to truthy/falsy values.
+
+## Common Mistakes
+
+Writing `if count { ... }` instead of `if count != 0 { ... }` fails with `expected bool, found integer`.
+
+## Key Takeaways
+
+- `if` conditions must evaluate to `bool`.
+- All branches of an `if` expression must return the same type.
