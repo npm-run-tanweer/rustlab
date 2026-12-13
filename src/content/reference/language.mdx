@@ -1,19 +1,115 @@
-# Language Reference
+# Language Quick Reference
 
-Quick reference for Rust keywords, operators, visibility (`pub`, `pub(crate)`), and attributes (`#[derive(...)]`, `#[cfg(...)]`).
+A concise syntax, keyword, visibility, and attribute cheat sheet for reading and writing idiomatic Rust cleanly.
+
+## Visibility Modifiers
+
+Every item (`fn`, `struct`, `enum`, `mod`, `const`, struct fields) in Rust is **private to its module and descendants by default**.
+
+| Modifier | Visibility Scope |
+|---|---|
+| *(none)* | Private to current module and its child modules |
+| `pub` | Public everywhere (if ancestor modules are reachable / re-exported) |
+| `pub(crate)` | Visible anywhere inside the **current crate**, hidden from external crates |
+| `pub(super)` | Visible to the immediate parent module |
+| `pub(in path::to::mod)` | Visible within a specific ancestor module subtree |
+
+---
+
+## Essential Keywords & Type Constructions
 
 ```rust
-#[derive(Debug, PartialEq)]
-struct Tag(&'static str);
+// Rust 2021
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Record {
+    pub id: u64,
+    label: String, // Private field enforces invariant via constructors!
+}
+
+impl Record {
+    pub const KIND: &'static str = "demo";
+
+    pub fn new(id: u64, label: impl Into<String>) -> Self {
+        Self {
+            id,
+            label: label.into(),
+        }
+    }
+
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+}
 
 fn main() {
-    assert_eq!(Tag("rust"), Tag("rust"));
-    println!("Verified {:?}", Tag("rust"));
+    let rec = Record::new(1, "rustlab");
+    println!("[{}] id={}, label={}", Record::KIND, rec.id, rec.label());
 }
 ```
 
 ### Expected Output
 
 ```text
-Verified Tag("rust")
+[demo] id=1, label=rustlab
 ```
+
+---
+
+## Common Attributes (`#[...]` and `#![...]`)
+
+Remember: `#[attr]` applies to the **item right below it**, while `#![attr]` applies to the **enclosing crate or module**!
+
+| Attribute | Effect |
+|---|---|
+| `#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]` | Auto-generates trait implementations at compile time |
+| `#[cfg(target_os = "linux")]` / `#[cfg(feature = "json")]` | Conditional compilation based on OS, arch, test, or Cargo features |
+| `#[cfg(test)]` / `#[test]` / `#[should_panic]` | Marks test modules and unit test functions |
+| `#[must_use = "reason"]` | Emits a compiler warning if a caller drops the return value unused |
+| `#[inline]` / `#[inline(always)]` | Hints cross-crate LLVM inlining for tiny hot helpers |
+| `#[allow(lint)]` / `#[warn(lint)]` / `#[deny(lint)]` | Configures compiler or Clippy lint severity cleanly |
+| `#[repr(C)]` / `#[repr(transparent)]` | Controls memory/ABI layout for FFI and binary formats |
+
+---
+
+## Operator Overloading (`std::ops`) & Formatting Traits
+
+| Syntax | Backing Trait | Notes |
+|---|---|---|
+| `+`, `-`, `*`, `/`, `%` | `Add`, `Sub`, `Mul`, `Div`, `Rem` | Implement on domain types (`Vec2`, `Money`) |
+| `==`, `!=` | `PartialEq` (+ `Eq` marker) | Derivable with `#[derive(PartialEq, Eq)]` |
+| `<`, `<=`, `>`, `>=` | `PartialOrd` (+ `Ord` total order) | `Ord` required for `.sort()`, `BTreeMap`, `BinaryHeap` |
+| `{x}` vs `{x:?}` vs `{x:#?}` | `Display` vs `Debug` | `Display` is user-facing; `Debug` (`{:?}`) is developer-facing |
+| `*ptr` | `Deref` / `DerefMut` | Powers smart pointers & coercion (`&String` -> `&str`) |
+| `x[idx]` | `Index` / `IndexMut` | Panics on out of bounds; prefer `.get()` for `Option` |
+
+---
+
+## Common Pitfalls Summary
+
+1. **Statements vs Expressions:** Omitting `;` on the final line of a block (`{ x + 1 }`) evaluates and returns `x + 1`; adding `;` turns it into `()`!
+2. **Module File Mapping:** `mod utils;` looks for either `src/utils.rs` OR `src/utils/mod.rs` (prefer `src/utils.rs` + `src/utils/*.rs` in modern Rust 2018+).
+3. **Reserved Strict / Raw Identifiers:** Words like `async`, `await`, `dyn`, `try`, and `gen` (reserved in Rust 2024!) are keywords; prefix `r#type` if an FFI/JSON field must literally be named `type`.
+
+<KnowledgeCheck
+  question="What is the syntactic difference between `#[allow(dead_code)]` and `#![allow(dead_code)]`?"
+  options={[
+    "`#![...]` runs at runtime while `#[...]` runs at compile time",
+    "`#[...]` (outer attribute) applies to the single item immediately following it; `#![...]` (inner attribute) applies to the enclosing crate or module file containing it",
+    "`#![...]` only works in tests",
+    "They behave identically everywhere"
+  ]}
+  answer={1}
+  explanation="Outer attributes (`#[...]`) annotate the next declaration (`fn`, `struct`, `mod`). Inner attributes (`#![...]`, such as `#![no_std]` or `#![warn(missing_docs)]`) annotate the enclosing module or crate."
+  conceptLink="/docs/reference/errors"
+  conceptLabel="Next: Compiler Error Code Index"
+/>
+
+<KeyTakeaways
+  items={[
+    "Items default to private; expose crate-internal helpers cleanly via `pub(crate)` instead of over-exposing `pub`.",
+    "Distinguish outer attributes `#[attr]` (following item) from inner attributes `#![attr]` (enclosing crate/module).",
+    "Expressions evaluate without trailing `;`; statements end in `;` and evaluate to `()`."
+  ]}
+/>
+
+**Reference:** [The Rust Reference](https://doc.rust-lang.org/reference/)

@@ -1,14 +1,133 @@
 # Cargo Commands
 
-Cargo is Rust's unified build tool, package manager, test runner, and documentation generator.
+Early Rust learners sometimes run `rustc main.rs` manually—which works fine for a single file, until you want unit tests, external libraries, debug vs release optimization flags, cross-compilation, or formatted docs.
+
+**Cargo** is Rust's unified **build system, package manager, dependency resolver, test runner, and documentation generator**. Virtually every real Rust project uses `cargo`.
+
+## Introduction: The Daily Cargo Workflow
+
+Instead of juggling separate `make`/`cmake`, `npm`/`pip`, `pytest`, and `doxygen` tools, Cargo exposes one consistent CLI backed by `Cargo.toml`:
+
+| Command | Purpose | Codegen? | Typical Moment |
+|---|---|---|---|
+| `cargo new name` | Scaffold new binary crate + `.git` | — | Starting a project (`--lib` for library) |
+| `cargo check` | Run parser, macro expansion, type check, borrow check | **No** (fastest!) | Every few seconds during editing |
+| `cargo build` | Compile debug binary into `target/debug/` | Unoptimized (`opt-level = 0`) | Need an executable artifact |
+| `cargo run` | `build` + execute (`-- <args>` forwards flags to your app) | Debug (or `--release`) | Rapidly testing your CLI/server |
+| `cargo test` | Compile & run unit tests, integration tests, and doc tests | Debug (`test` profile) | Before committing or in CI |
+| `cargo build --release` | Full LLVM optimizations (`opt-level = 3`, overflow wrap) | **Optimized** (`target/release/`) | Benchmarking & production builds |
+
+Prerequisites before continuing:
+- [Installation](/docs/getting-started/installation)
+- [Hello World & Cargo](/docs/getting-started/cargo)
+
+---
+
+## Conceptual Explanation
+
+### Essential Subcommands Beyond `build` & `run`
 
 ```bash
-cargo new my_app       # Create binary crate
-cargo check            # Fast type & borrow check without linking
-cargo build --release  # Optimized production binary
-cargo test             # Run unit, integration, and doc tests
+# Scaffold and explore
+cargo new weather_cli
+cd weather_cli
+
+# Add, update, and inspect dependencies (built directly into Cargo!)
+cargo add serde --features derive
+cargo tree                          # Visualize full resolved dependency graph
+
+# Fast development feedback loop
+cargo check --all-targets           # Checks lib, bins, examples, tests, AND benches!
+cargo test                          # Runs all unit, integration, and doc tests
+
+# Code hygiene & production build
+cargo fmt --check
+cargo clippy --all-targets
+cargo build --release
 ```
 
-## Key Takeaways
+### Passing Arguments Through `cargo run` vs `cargo test`
 
-- Use `cargo check` continuously while editing for fastest feedback.
+Notice the `--` separator—everything *before* `--` goes to Cargo itself; everything *after* `--` goes straight to the compiled binary (or test harness):
+
+```bash
+# `--release` goes to Cargo; `--port 8080` goes to your program's `std::env::args()`!
+cargo run --release -- --port 8080
+
+# Filter unit tests matching `parse` AND print println! stdout:
+cargo test parse -- --nocapture
+```
+
+---
+
+## Internal Working: How Cargo Orchestrates `rustc`
+
+Cargo never compiles Rust itself—it computes the **directed acyclic graph (DAG)** of crate targets and invokes `rustc` cleanly in topological order:
+
+1. **Manifest & Lock Resolution:** Reads `Cargo.toml` + `Cargo.lock`, resolves features, and checks cached hashes inside `target/`.
+2. **Parallel Crate Compilation:** Compiles independent leaf dependencies simultaneously across CPU cores, caching `.rlib` / `.rmeta` artifacts inside `target/debug/deps/`.
+3. **Why `cargo check` Is So Fast:** `rustc` skips LLVM machine code generation and OS linker invocation completely—emitting only `.rmeta` metadata while running 100% of type and borrow checks!
+4. **Incremental Compilation Caching:** Inside `target/debug/incremental/`, Cargo tracks function-level dependency hashes so editing one function recompiles only affected codegen units.
+
+---
+
+## Visual Explanation: Cargo Build & `rustc` Pipeline
+
+Trace how Cargo resolves manifests, builds dependency `.rlib` caches in parallel, and passes incremental crates through `rustc`:
+
+<CompilationPipeline step="cargo-build" />
+
+---
+
+## Common Mistakes
+
+### 1. Benchmarking Without `--release`
+
+Debug builds disable LLVM optimizations (`opt-level = 0`), keep integer overflow checks active, and skip inlining—making tight Rust loops **10x–100x slower** than `cargo run --release`! Never draw performance conclusions from debug binaries.
+
+### 2. Running `cargo run` Flags Without `--`
+
+Running `cargo run --help` prints **Cargo's** help menu! Use `cargo run -- --help` to pass `--help` into your binary.
+
+---
+
+## Practical Applications
+
+- **Running specific workspace crates (`-p`):** `cargo test -p my-core-lib` targets one package cleanly inside multi-crate repositories.
+- **Inspecting binary artifacts:** `cargo clean` reclaims disk space in `target/` safely (never delete `Cargo.lock` just to clean builds!).
+
+---
+
+## Exercises
+
+1. Scaffold a throwaway crate with `cargo new --lib demo_lib`, run `cargo check` and `cargo test`, and inspect the generated `src/lib.rs` and `target/` directory structure.
+2. Practice filtering tests with `cargo test -- --list` (lists every compiled test name without running them) and `cargo run -- --example-flag`.
+
+<KnowledgeCheck
+  question="Why does `cargo check` finish significantly faster than `cargo build` during active editing while still catching every type and borrow-checker error?"
+  options={[
+    "`cargo check` skips checking function bodies and lifetimes",
+    "`cargo check` runs full parsing, macro expansion, type checking, and borrow checking, but skips LLVM code generation and linking",
+    "`cargo check` compiles only `src/main.rs` and ignores dependencies",
+    "`cargo check` disables error reporting on warnings"
+  ]}
+  answer={1}
+  explanation="`rustc --emit=metadata` checks 100% of syntax, traits, types, and borrows while skipping the expensive LLVM optimization and linking steps."
+  conceptLink="/docs/cargo/manifest"
+  conceptLabel="Next: Cargo.toml and Cargo.lock"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "Use `cargo check --all-targets` during editing for fast full type/borrow checking without linking.",
+    "Always pass `--release` before benchmarking or shipping binaries.",
+    "Separate Cargo flags from your program/test flags using `--` (e.g. `cargo test -- --nocapture`).",
+    "Cargo resolves your crate DAG and invokes `rustc` concurrently across dependencies, caching artifacts in `target/`."
+  ]}
+/>
+
+**Next:** [`Cargo.toml` & `Cargo.lock`](/docs/cargo/manifest) · [Dependencies & SemVer](/docs/cargo/dependencies) · **Reference:** [The Cargo Book](https://doc.rust-lang.org/cargo/)

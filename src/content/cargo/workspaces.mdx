@@ -1,13 +1,143 @@
-# Workspaces
+# Cargo Workspaces
 
-A Cargo workspace groups multiple related crates into a single repository sharing one `Cargo.lock` and `target/` build cache.
+As a Rust project grows beyond a few thousand lines—splitting into a shared domain library, a CLI binary, a web server, and procedural macros—keeping everything inside one crate slows down incremental builds, while putting each crate in separate unrelated Cargo directories duplicates `target/` caches and drifts dependency versions!
+
+**Cargo Workspaces** group multiple coordinated packages inside one repository, sharing **one `Cargo.lock`** and **one `target/` build cache**.
+
+## Introduction: Multi-Crate Repositories Done Right
+
+In a workspace:
+- A **root `Cargo.toml`** lists `[workspace]` members (optionally alongside `[workspace.dependencies]` and `[workspace.package]` inheritance).
+- Every member crate compiles its shared third-party dependencies (`serde`, `tokio`) **once** inside the root `target/` directory.
+- Splitting a monolithic crate into cleanly decoupled workspace crates lets `rustc` compile independent crates **in parallel** and test fast small slices during development!
+
+Prerequisites before continuing:
+- [`Cargo.toml` and `Cargo.lock`](/docs/cargo/manifest)
+- [Dependencies and SemVer](/docs/cargo/dependencies)
+
+---
+
+## Conceptual Explanation
+
+### Setting Up a Modern Workspace With Shared Dependencies
 
 ```toml
+# Root: Cargo.toml (virtual workspace — no [package] section needed!)
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/cli"]
+members = [
+    "crates/domain",
+    "crates/cli",
+    "crates/server",
+]
+
+[workspace.package]
+edition = "2024"
+version = "0.2.0"
+license = "MIT"
+
+[workspace.dependencies]
+# Centralize versions & internal path crates ONCE here!
+domain = { path = "crates/domain" }
+serde = { version = "1.0", features = ["derive"] }
+thiserror = "2.0"
 ```
 
-## Key Takeaways
+Then inside `crates/cli/Cargo.toml`, members inherit fields cleanly using `workspace = true`:
 
-- Workspaces keep compile times fast and internal crate versions synchronized.
+```toml
+# Member: crates/cli/Cargo.toml
+[package]
+name = "rustlab-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+domain.workspace = true
+serde.workspace = true
+```
+
+### Essential Workspace CLI Commands
+
+```bash
+cargo check --workspace              # Check EVERY crate in the workspace
+cargo test --workspace               # Test EVERY crate in the workspace
+cargo test -p domain                 # Run tests ONLY for `domain`
+cargo run -p rustlab-cli             # Run binary from member `rustlab-cli`
+cargo build --workspace --all-targets
+```
+
+---
+
+## Internal Working: Shared Lockfile, Feature Unification, and Parallel Crates
+
+1. **Single `Cargo.lock` + Single `target/` Directory:**
+   Individual member subdirectories do **not** have their own `Cargo.lock` or `target/`! If `crates/cli` uses `serde 1.0` and `crates/server` uses `serde 1.0`, `serde` resolves and compiles once across the entire workspace.
+2. **Parallel Crate-Level Compilation:**
+   Remember `rustc`'s unit of compilation is **one crate**. When `crates/cli` and `crates/server` both depend on `crates/domain`, editing `crates/cli/src/main.rs` only recompiles `cli`—never `domain` or `server`! (Wait too long to split a huge single crate, and every edit re-links one massive unit.)
+3. **Important Gotcha — Feature Unification Across Workspace Commands:**
+   When you run `cargo test --workspace`, Cargo merges the activated features of shared dependencies across **all** members at once! Always run `cargo check -p domain` individually too so you verify `domain` doesn't accidentally rely on a feature (like `serde/std`) only enabled by `server`!
+
+---
+
+## Visual Explanation: Workspace Layout & Shared Cache
+
+Inspect how a virtual workspace root links member crates to one unified `Cargo.lock` and `target/` directory:
+
+<CargoArchitectureDiagram kind="workspace" />
+
+---
+
+## Common Mistakes
+
+### 1. Putting `Cargo.lock` Inside Sub-Crates
+
+If you ran `cargo new` inside `crates/foo`, delete any nested `crates/foo/Cargo.lock` or `.git` folders—only the workspace root keeps `Cargo.lock` and `target/`.
+
+### 2. Circular Dependencies Between Workspace Crates (`E0463` / Resolver Error)
+
+If `crates/a` depends on `crates/b` and `crates/b` depends on `crates/a`, Cargo rejects the workspace! Factor shared types downward into a lower-level `crates/types` or `crates/core` crate to maintain a clean Directed Acyclic Graph (DAG).
+
+---
+
+## Practical Applications
+
+- **Real-world Rust architecture:** Nearly every major Rust codebase (`rust-analyzer`, `tokio`, `serde`, `axum`, `bevy`, `polars`) is structured as a Cargo workspace separating core traits/types, proc-macros (which *must* live in their own `proc-macro = true` crate!), CLI binaries, and tests.
+- **`[workspace.lints]`:** Since Rust 1.74, you can configure `[workspace.lints.clippy]` and `[workspace.lints.rust]` once at the workspace root so every crate inherits identical compiler and Clippy rules (`lints.workspace = true`).
+
+---
+
+## Exercises
+
+1. Convert a project directory into a 2-crate virtual workspace (`crates/math_core` as `--lib`, `crates/app` as `--bin`), share `version`/`edition` via `[workspace.package]`, and run `cargo test --workspace`.
+2. Notice the incremental rebuild speed when touching `crates/app/src/main.rs` vs `crates/math_core/src/lib.rs` with `cargo build`.
+
+<KnowledgeCheck
+  question="Why can running ONLY `cargo test --workspace` occasionally hide a missing Cargo feature bug in an individual library member crate `foo`?"
+  options={[
+    "`cargo test --workspace` skips compiling library crates",
+    "Because Cargo unifies dependency features across all workspace members during a `--workspace` build—so `crate B` enabling `serde/derive` can mask that `crate A` forgot to declare that feature itself when compiled standalone (`-p foo`)",
+    "Workspaces disable Cargo features completely",
+    "`Cargo.lock` strips all features during tests"
+  ]}
+  answer={1}
+  explanation="Workspace builds unify features across members for efficiency. Testing individual crates separately (`cargo check -p foo`) ensures each crate declares every feature it requires on its own!"
+  conceptLink="/docs/cargo/features"
+  conceptLabel="Next: Cargo Features & Conditional Compilation"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "Workspaces share a single `Cargo.lock`, `target/` build cache, and `[workspace.dependencies]` across multiple crates.",
+    "Use `version.workspace = true` and `[workspace.lints]` to centralize configuration.",
+    "Run `-p crate_name` checks alongside `--workspace` so missing per-crate features aren't masked by feature unification.",
+    "Keep member dependencies strictly acyclic (factor shared models down into a core leaf crate)."
+  ]}
+/>
+
+**Next:** [Features](/docs/cargo/features) · [Build Profiles](/docs/cargo/profiles) · **Reference:** [The Cargo Book: Workspaces](https://doc.rust-lang.org/cargo/reference/workspaces.html)

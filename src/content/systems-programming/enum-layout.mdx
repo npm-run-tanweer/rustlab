@@ -1,19 +1,143 @@
-# Enum Layout
+# Enum Layout and Niche Optimization
 
-`rustc` applies **niche optimization**: invalid bit patterns (like null pointers or non-ASCII bool bytes) store the enum tag for free!
+In Java or Go, wrapping a pointer in an "Optional" object (`Optional<User>`) allocates another heap wrapper or risks `null`. Even in C, pairing a tagged `union` manually with an `enum tag` field always costs extra bytes (`tag + padding + payload`).
+
+Rust combines type-safe tagged unions with **niche optimization**: `rustc` finds unused bit patterns inside enum payloads to pack the enum discriminant **for free**!
+
+## Introduction: How `rustc` Represents Tagged Unions
+
+Recall every enum holds two conceptual pieces:
+1. A **discriminant (tag)** recording which variant is active.
+2. **Payload storage** sized to the largest variant.
+
+Naively, `Option<&T>` would take `8 bytes (tag + padding) + 8 bytes (ptr) = 16 bytes`. Instead, Rust shrinks `Option<&T>`—and **even deeply nested enums!**—down to just **`8` bytes**.
+
+Prerequisites before continuing:
+- [Enums](/docs/data-structures/enums)
+- [Memory Alignment](/docs/systems-programming/alignment)
+
+---
+
+## Conceptual Explanation
+
+### Inspecting Real Niche Packing Across Standard Types
 
 ```rust
+// Rust 2021
 use std::mem::size_of;
+use std::num::NonZeroU32;
+
+enum Light {
+    Red,
+    Yellow,
+    Green,
+}
+
+enum Connection<'a> {
+    Disconnected,
+    Connected(&'a str), // 16-byte fat pointer (non-null `ptr`!)
+    Errored(bool),      // Only uses 0 and 1!
+}
 
 fn main() {
-    println!("size_of::<&i32>() = {}", size_of::<&i32>());
-    println!("size_of::<Option<&i32>>() = {}", size_of::<Option<&i32>>());
+    println!("&i32:                   {} bytes", size_of::<&i32>());
+    println!("Option<&i32>:           {} bytes (niche: null ptr!)", size_of::<Option<&i32>>());
+    println!("Option<Option<bool>>:   {} bytes (bool has 254 niches!)", size_of::<Option<Option<bool>>>());
+    println!("Option<NonZeroU32>:     {} bytes (niche: 0!)", size_of::<Option<NonZeroU32>>());
+    println!("Option<u32>:            {} bytes (NO invalid u32 bits!)", size_of::<Option<u32>>());
+    println!("Light:                  {} byte", size_of::<Light>());
+    println!("Connection:             {} bytes", size_of::<Connection<'_>>());
 }
 ```
 
-### Expected Output
+### Expected Output (64-bit Targets)
 
 ```text
-size_of::<&i32>() = 8
-size_of::<Option<&i32>>() = 8
+&i32:                   8 bytes
+Option<&i32>:           8 bytes (niche: null ptr!)
+Option<Option<bool>>:   1 byte (bool has 254 niches!)
+Option<NonZeroU32>:     4 bytes (niche: 0!)
+Option<u32>:            8 bytes (NO invalid u32 bits!)
+Light:                  1 byte
+Connection:             16 bytes
 ```
+
+Look closely at those last two examples:
+- **`Option<Option<bool>>` is STILL 1 BYTE!** Because `bool` only uses `0x00` and `0x01`, leaving `254` unused byte values (`0x02..=0xFF`)—plenty to encode outer `None` (`0x02`) and inner `Some(None)` (`0x03`) inside the single byte!
+- **`Connection<'a>` is 16 bytes** (matching `&str` alone!) because `&str`'s internal pointer is non-null (`!= 0`), leaving plenty of sentinel bit patterns inside the first word for `Disconnected` and `Errored(bool)`!
+
+---
+
+## Internal Working: Niche Discovery vs C FFI Guarantees (`#[repr(u8)]` / `#[repr(C)]`)
+
+1. **Where Niches Come From:**
+   - **References & `Box<T>` / `NonNull<T>`:** Address `0` (`null`) is forbidden!
+   - **`String` / `Vec<T>`:** Both wrap a `NonNull<u8>` internally, so `Option<String>` and `Option<Vec<u8>>` stay **`24` bytes**!
+   - **`bool` & `char`:** `bool` uses `0..=1`; `char` only uses valid Unicode scalar values (`0..=0x10FFFF`, leaving millions of invalid bit patterns above `0x10FFFF`!).
+   - **`NonZeroU*` / `NonZeroI*`:** Explicitly reserve `0` as a niche.
+2. **Distinguishing Guaranteed vs Implementation Optimizations:**
+   - **Guaranteed by Rust ABI spec:** `Option<&T>`, `Option<&mut T>`, `Option<extern "C" fn()>`, `Option<NonNull<T>>`, and `Option<NonZero*>` are **strictly guaranteed** to match the inner type's size/ABI with zero representing `None` (making `Option<extern "C" fn()>` directly passable as a nullable C function pointer across FFI!).
+   - **Best-effort compiler layout:** General `repr(Rust)` enum niche packing (like `Connection<'_>` fitting in 16 bytes) is an automatic optimization that may improve further across compiler versions—never hardcode bit assumptions unless checking via `size_of` assertions or using `#[repr(C, u8)]` for C FFI enums!
+
+---
+
+## Visual Explanation: Discriminant Tag vs Niche Bit Reuse
+
+Compare explicit tagged layout (`Option<u32>`, 8B) against niche-packed layout (`Option<&T>`, 8B, and `Option<NonZeroU32>`, 4B):
+
+<DataStructureDiagram kind="enum-niche" />
+
+---
+
+## Common Mistakes
+
+### 1. Using `u32` Sentinel Magic Values (`-1` or `0`) Instead of `NonZeroU32`
+
+Instead of documenting `"id = 0 means missing"` with raw `u32` (error-prone!), use **`Option<NonZeroU32>`**: identical **4-byte memory size**, impossible to confuse `None` with a valid ID, and completely type-checked!
+
+### 2. Exposing Unannotated Rust Enums With Payloads Over C FFI
+
+Default `repr(Rust)` payload enums have no stable C ABI. For C interop with payload enums, mark the enum **`#[repr(C, u8)]`** (which matches a C `struct { uint8_t tag; union { ... } payload; }`), or pass opaque pointers / integer error codes.
+
+---
+
+## Practical Applications
+
+- **High-density data structures (`Option<NonZeroUsize>` indices in graphs/arenas):** Fits `Option<Index>` in 4 or 8 bytes cleanly instead of 16 bytes, halving cache footprint!
+- **Nullable C callbacks (`Option<extern "C" fn(i32)>`):** C libraries taking an optional function pointer (`NULL` = no callback) map 1-to-1 to `Option<extern "C" fn(...)>` cleanly with zero `transmute`!
+
+---
+
+## Exercises
+
+1. Replace a `struct Handle(u32)` where `0` meant unallocated with `Option<NonZeroU32>` and verify `size_of` stays `4` bytes!
+2. Inspect `size_of::<Result<String, ()>>()` (24 bytes—`()` fits in `String`'s `NonNull` niche!) vs `size_of::<Result<u64, u64>>()` (16 bytes—no niche available!).
+
+<KnowledgeCheck
+  question="Why does `Option<u32>` occupy 8 bytes on 64-bit platforms while `Option<NonZeroU32>` occupies only 4 bytes?"
+  options={[
+    "`u32` uses 64-bit registers internally",
+    "Every possible 32-bit pattern (`0..=u32::MAX`) is a valid `u32`, leaving no unused niche bit pattern for `None`, so Rust adds an external tag (plus alignment padding); `NonZeroU32` forbids `0`, letting `None` reuse `0` inside the same 4 bytes",
+    "`NonZeroU32` skips `Option` wrapping at runtime",
+    "`u32` aligns to 8 bytes on 64-bit CPUs"
+  ]}
+  answer={1}
+  explanation="Because `u32` uses every single 32-bit value, `Option<u32>` needs a separate tag byte (rounded to 4-byte alignment -> 8 bytes total). `NonZeroU32` explicitly excludes `0`, giving the compiler a guaranteed niche for `None` inside the 4 bytes."
+  conceptLink="/docs/systems-programming/zero-cost"
+  conceptLabel="Next: Zero-Cost Abstractions"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "Niche optimization packs enum tags into unused bit patterns (null for references/`Box`/`String`/`Vec`, `0` for `NonZero*`, `2..=255` for `bool`).",
+    "`Option<&T>`, `Option<extern \"C\" fn()>`, and `Option<NonZero*>` have guaranteed zero-overhead C-compatible null representations.",
+    "Prefer `Option<NonZeroU32>` over magic sentinel `-1`/`0` integers to get type safety at identical memory size.",
+    "Use `#[repr(C, u8)]` whenever exposing tagged enums across a C FFI boundary."
+  ]}
+/>
+
+**Next:** [Zero-Cost Abstractions](/docs/systems-programming/zero-cost) · [Performance Profiling](/docs/systems-programming/profiling) · **Reference:** [std::num::NonZero](https://doc.rust-lang.org/std/num/struct.NonZero.html)

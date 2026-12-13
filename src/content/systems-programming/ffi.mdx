@@ -1,20 +1,159 @@
-# FFI
+# Foreign Function Interface (FFI)
 
-Foreign Function Interface lets Rust call C libraries and expose C-ABI functions via `extern "C"`.
+No matter how rich Rust's ecosystem grows, real-world software constantly connects with decades of C/C++ libraries (`sqlite3`, `openssl`, OS POSIX/Win32 APIs) or exposes high-speed Rust modules to Python, Node.js, Swift, or Go via the universal **C Application Binary Interface (C ABI)**.
+
+Rust communicates directly with C libraries at **zero serialization overhead** through its **Foreign Function Interface (FFI)** (`extern "C"`).
+
+## Introduction: Calling C From Rust & Exposing Rust to C
+
+Two key keywords bridge Rust and C:
+- **`extern "C" { ... }` (`unsafe extern "C"` in Rust 2024):** Declares foreign functions linked from a C library (calling any foreign function is `unsafe` because `rustc` cannot inspect C source for memory safety!).
+- **`pub extern "C" fn name(...)` + `#[no_mangle]` (`#[unsafe(no_mangle)]` in Rust 2024):** Exposes a Rust function using C calling conventions and an unmangled symbol name so C/Python/Go linkers can call into your Rust library!
+
+Prerequisites before continuing:
+- [`Unsafe` Rust](/docs/advanced-rust/unsafe)
+- [Struct Layout (`#[repr(C)]`)](/docs/systems-programming/struct-layout)
+
+---
+
+## Conceptual Explanation
+
+### Exposing Safe-Internals Rust Functions Over `extern "C"`
 
 ```rust
-#[unsafe(no_mangle)]
+// Rust 2021 (note: in Rust 2024 Edition, use `#[unsafe(no_mangle)]` and `unsafe extern "C"`)
+use std::ffi::{CStr, CString};
+use std::os::raw::c_char;
+
+#[no_mangle]
 pub extern "C" fn rust_add(a: i32, b: i32) -> i32 {
-    a + b
+    a.wrapping_add(b)
+}
+
+// Exchanging C strings safely across an FFI boundary:
+// Caller passes a NUL-terminated `*const c_char` UTF-8 string; Rust returns byte length (or -1 on null/bad UTF-8).
+#[no_mangle]
+pub unsafe extern "C" fn rust_utf8_len(ptr: *const c_char) -> isize {
+    if ptr.is_null() {
+        return -1;
+    }
+    // SAFETY: Caller guarantees `ptr` points to a valid NUL-terminated C string
+    // remaining valid for the duration of this call.
+    let c_str = unsafe { CStr::from_ptr(ptr) };
+    match c_str.to_str() {
+        Ok(s) => s.len() as isize,
+        Err(_) => -1,
+    }
 }
 
 fn main() {
-    println!("rust_add(3, 4) = {}", rust_add(3, 4));
+    // Demonstrate CString -> CStr round-trip cleanly using Rust's `std::ffi`:
+    let c_owned = CString::new("hello ffi").expect("no interior NUL bytes");
+    // SAFETY: `c_owned.as_ptr()` is non-null and NUL-terminated for its scope.
+    let len = unsafe { rust_utf8_len(c_owned.as_ptr()) };
+    println!("rust_add(3, 4) = {}, rust_utf8_len = {len}", rust_add(3, 4));
 }
 ```
 
 ### Expected Output
 
 ```text
-rust_add(3, 4) = 7
+rust_add(3, 4) = 7, rust_utf8_len = 9
 ```
+
+*(Edition 2024 note: Rust 2024 marks `#[unsafe(no_mangle)]` and `unsafe extern "C" { ... }` explicitly to highlight symbol collisions and link-time ABI trust!)*
+
+---
+
+## Internal Working: Three Ironclad Rules at FFI Boundaries
+
+Crossing between Rust and C carries **three subtle traps** you must always enforce:
+
+1. **NEVER Let a Rust `panic!` Unwind Into C (`catch_unwind` or `panic = "abort"`):**
+   Unwinding across an `extern "C"` boundary into C frames is **Undefined Behavior**! Every non-trivial `extern "C"` function that might panic *must* wrap its body in **`std::panic::catch_unwind`** returning an integer error code on failure!
+2. **Matching Allocators (`Box::into_raw` / `Box::from_raw` Paired Destructors):**
+   Never allocate a struct with Rust's `Box`/`CString` and call C's `free()` on it (or allocate with C `malloc()` and drop with Rust `Box::from_raw`)! When Rust and C use different allocators, freeing across allocators corrupts the heap. Always expose an explicit `extern "C" fn my_crate_free(ptr: *mut Handle)` that calls `Box::from_raw(ptr)` right back in Rust!
+3. **C Strings vs Rust Strings (`CString` / `CStr`):**
+   Rust `&str` stores explicit `(ptr, len)` and allows interior `\0` NUL bytes; C `char*` relies on a trailing `\0` byte and **cannot represent interior NULs**! Always convert using **`std::ffi::CString`** (when sending Rust -> C) and **`std::ffi::CStr`** (when receiving C -> Rust).
+
+---
+
+## Visual Explanation: Rust ↔ C ABI Boundary Contract
+
+Compare unsafe raw Rust type exposure against proper C-ABI boundary translation (`#[repr(C)]`, `CStr`, `catch_unwind`):
+
+<CodeComparison
+  leftTitle="Broken FFI: Non-C Types & Uncaught Panics"
+  leftStatus="error"
+  leftCode={`#[no_mangle]
+pub extern "C" fn bad(s: String) -> usize { // \`String\` has NO C ABI!
+    if s.is_empty() { panic!("boom"); } // Unwinding into C = UB!
+    s.len()
+}`}
+  rightTitle="Safe FFI: #[repr(C)], CStr, and catch_unwind"
+  rightStatus="ok"
+  rightCode={`#[no_mangle]
+pub unsafe extern "C" fn good(ptr: *const c_char) -> isize {
+    std::panic::catch_unwind(|| {
+        if ptr.is_null() { return -1; }
+        let s = unsafe { CStr::from_ptr(ptr) };
+        s.to_str().map(|text| text.len() as isize).unwrap_or(-1)
+    }).unwrap_or(-2)
+}`}
+  caption="Every FFI entry point validates null pointers, translates `CStr`, uses C types (`std::ffi::c_*`), and stops panics."
+/>
+
+---
+
+## Common Mistakes
+
+### 1. Passing Rust Slices (`&[u8]`), `String`, or Tuples Directly Across `extern "C"`
+
+Rust fat pointers (`&str`, `&[T]`) and `String` are **not C-ABI stable**! Pass a C-style `(ptr: *const u8, len: usize)` pair (or opaque pointer handle) across `extern "C"`.
+
+### 2. Forgetting `crate-type = ["cdylib"]` or `"staticlib"` in `Cargo.toml`
+
+When building a shared `.so`/`.dylib`/`.dll` (for Python `ctypes`/`cffi`, C, or Node) or static `.a` archive, configure `[lib] crate-type = ["cdylib", "rlib"]` in `Cargo.toml` and generate a C `.h` header automatically with **`cbindgen`** (or generate Rust bindings *from* a C `.h` header automatically with **`bindgen`**!).
+
+---
+
+## Practical Applications
+
+- **Python / Node / Mobile native extensions:** `PyO3` (Rust ↔ Python), `napi-rs` (Rust ↔ Node.js), and `UniFFI` (Rust ↔ Kotlin/Swift) automate FFI wrapping safely so Rust powers high-speed libraries like `polars`, `ruff`, and `pydantic-core`!
+- **Calling existing C SDKs (`bindgen` + `-sys` crates):** Running `bindgen` inside `build.rs` generates exact `#[repr(C)]` Rust structs and `extern "C"` functions from thousands of lines of C headers automatically.
+
+---
+
+## Exercises
+
+1. Write an opaque pointer pair `my_counter_new() -> *mut Counter`, `my_counter_inc(ptr: *mut Counter) -> u64`, and `my_counter_free(ptr: *mut Counter)` handling null pointers safely without leaks.
+2. Wrap the body of `my_counter_inc` in `std::panic::catch_unwind(std::panic::AssertUnwindSafe(...))` explaining why panicking into C must always be trapped.
+
+<KnowledgeCheck
+  question="Why must Rust code NEVER allocate a string with `CString::into_raw()` and instruct a C caller to free it using C's `free(ptr)`?"
+  options={[
+    "`CString` strings live on the stack",
+    "Rust may be configured with a different allocator (like `jemalloc` or `mimalloc`, or a debug heap on Windows) than C's `libc` `free()`; cross-allocator freeing causes heap corruption. Always expose a Rust `free` function using `CString::from_raw(ptr)`",
+    "`CString::into_raw()` leaks NUL bytes",
+    "C's `free()` cannot accept `char*` pointers"
+  ]}
+  answer={1}
+  explanation={"Memory must always be deallocated by the same allocator that allocated it. Expose an explicit `extern \"C\" fn free_str(p: *mut c_char)` calling `drop(unsafe { CString::from_raw(p) })`."}
+  conceptLink="/docs/systems-programming/embedded"
+  conceptLabel="Next: Embedded Rust (#![no_std])"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "Use `extern \"C\"` and `#[no_mangle]` (`#[unsafe(no_mangle)]` in Rust 2024) alongside `#[repr(C)]` / `#[repr(transparent)]` at C boundaries.",
+    "Always wrap `extern \"C\"` callbacks in `catch_unwind`—panicking across C stack frames is Undefined Behavior.",
+    "Use `std::ffi::CString` and `CStr` for NUL-terminated C strings, and never pass Rust `String` / `&str` directly over C FFI.",
+    "Always pair Rust allocations (`Box::into_raw`, `CString::into_raw`) with matching Rust `extern \"C\"` free functions (`from_raw`); automate C headers with `bindgen` / `cbindgen`."
+  ]}
+/>
+
+**Next:** [Embedded Rust (`#![no_std]`)](/docs/systems-programming/embedded) · [WebAssembly](/docs/systems-programming/wasm) · **Reference:** [The Rustonomicon: FFI](https://doc.rust-lang.org/nomicon/ffi.html)

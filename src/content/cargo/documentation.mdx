@@ -1,24 +1,151 @@
-# Documentation
+# Documentation and Doctests
 
-Doc comments (`///`) compile to static HTML via `cargo doc --open`, and code fences inside doc comments are compiled and executed during `cargo test`!
+Stale examples in READMEs and API docs plague nearly every language—functions change parameters, yet examples keep silently showing broken code.
+
+Rust solves doc rot natively inside the toolchain: **`rustdoc`** generates crisp searchable HTML documentation from `///` Markdown comments **and** `cargo test` automatically compiles and executes every code example in your documentation!
+
+## Introduction: Comments vs. Documentation Comments
+
+| Syntax | Role | Included in `cargo doc`? |
+|---|---|---|
+| `//` / `/* ... */` | Implementation comments for maintainers | No |
+| `/// ...` | **Outer doc comment** documenting the item *below* it (fn, struct, module, enum variant) | **Yes** |
+| `//! ...` | **Inner doc comment** documenting the enclosing crate (`src/lib.rs`) or module | **Yes** |
+
+Prerequisites before continuing:
+- [Testing](/docs/cargo/testing)
+- [Cargo Commands](/docs/cargo/commands)
+
+---
+
+## Conceptual Explanation
+
+### Writing Idiomatic Doc Comments & Executable Doctests
+
+Notice how `#` at the start of a line inside a doctest hides setup boilerplate from the rendered HTML page while **still compiling and running it** during `cargo test`!
 
 ```rust
-/// Doubles the input integer.
+// Rust 2021 (typically in `src/lib.rs`)
+//! Tiny utilities for validating service ports.
+
+/// Parses a TCP port string and ensures it is non-privileged (`>= 1024`).
+///
+/// # Examples
 ///
 /// ```
-/// assert_eq!(double(4), 8);
+/// # // Lines starting with `# ` compile & run in tests, yet stay hidden in HTML docs!
+/// # fn parse_user_port(s: &str) -> Result<u16, String> {
+/// #     let p: u16 = s.parse().map_err(|e| format!("{e}"))?;
+/// #     if p < 1024 { Err("reserved".into()) } else { Ok(p) }
+/// # }
+/// let port = parse_user_port("8080").unwrap();
+/// assert_eq!(port, 8080);
 /// ```
-pub fn double(x: i32) -> i32 {
-    x * 2
+///
+/// # Errors
+///
+/// Returns `Err` if `raw` is not a valid `u16` or is below `1024`.
+pub fn parse_user_port(raw: &str) -> Result<u16, String> {
+    let port: u16 = raw.trim().parse().map_err(|e| format!("invalid int: {e}"))?;
+    if port < 1024 {
+        return Err(format!("port {port} is reserved (< 1024)"));
+    }
+    Ok(port)
 }
 
 fn main() {
-    println!("double(4) = {}", double(4));
+    println!("parsed = {:?}", parse_user_port("8080"));
 }
 ```
 
 ### Expected Output
 
 ```text
-double(4) = 8
+parsed = Ok(8080)
 ```
+
+### Essential `cargo doc` Commands
+
+```bash
+cargo doc --open                    # Build HTML docs + open in browser
+cargo doc --no-deps --open          # Document ONLY your crate (much faster!)
+cargo test --doc                    # Run ONLY doc tests
+```
+
+---
+
+## Internal Working: How `rustdoc` & Doctests Compile
+
+1. **Standard Sections Recognized by Rust Developers & Clippy:**
+   Conventionally organize public function docs with `# Examples`, `# Errors` (when returning `Result`), `# Panics` (when a function can panic on bad arguments), and `# Safety` (mandatory invariants on every `unsafe fn`!).
+2. **Doctests Wrap Snippets in an Automatic `fn main()`:**
+   Unless your snippet already writes `fn main()`, `rustdoc` injects `extern crate your_crate; fn main() { ... }` automatically so short 2-line examples pass without clutter.
+3. **Code Fence Attributes:**
+   - ` ```rust,ignore ` → skips compiling completely (avoid unless strictly necessary, e.g. pseudo-syntax!).
+   - ` ```rust,no_run ` → **compiles** the snippet to catch API drift, without executing it at runtime (ideal for network servers or `fs::remove_file` examples!).
+   - ` ```rust,compile_fail ` → passes **only** if the snippet fails compilation (great for documenting compile-time lifetime/type guards!).
+4. **Intra-Doc Links (`[`OtherType`]`):**
+   Writing `[`parse_user_port`]` or `[`std::io::Error`]` inside `///` automatically resolves clickable hyperlinks checked by `rustdoc::broken_intra_doc_links`!
+
+---
+
+## Visual Explanation: Single Source -> HTML Docs + Doctest Harness
+
+See how `///` comments power both `docs.rs` HTML output and `cargo test --doc` verification:
+
+<CargoArchitectureDiagram kind="testing" />
+
+---
+
+## Common Mistakes
+
+### 1. Using `ignore` Instead of `no_run` on I/O Examples
+
+When an example connects to Postgres or starts an HTTP server on port 8080, marking it `ignore` lets future refactors silently rot the example! Mark it **`no_run`** so `cargo test` still type-checks the example against your latest API on every CI build.
+
+### 2. Leaving Broken Intra-Doc Links Unchecked
+
+Add `#![warn(rustdoc::broken_intra_doc_links)]` (or `cargo doc` in CI with `RUSTDOCFLAGS="-D warnings"`) so renamed structs never leave dead links in generated docs.
+
+---
+
+## Practical Applications
+
+- **Automatic documentation hosting (`docs.rs`):** Every crate published to `crates.io` gets its `cargo doc` HTML automatically built and published at `https://docs.rs/<crate_name>`—complete with re-exported items and searchable type signatures!
+- **Enforcing `# Errors` / `# Panics` / `# Safety` in libraries:** Enabling Clippy lints like `clippy::missing_errors_doc` and `clippy::missing_safety_doc` catches undocumented failure contracts cleanly.
+
+---
+
+## Exercises
+
+1. Document a `pub fn clamp_u8(val: i32) -> u8` in `src/lib.rs` with `//!` crate docs, `///` function docs, an `# Examples` block using `# ` hidden lines if needed, and run `cargo test --doc` plus `cargo doc --no-deps --open`.
+2. Add an example using ` ```no_run ` (or ` ```compile_fail `) and watch `cargo test --doc` verify it cleanly.
+
+<KnowledgeCheck
+  question="Which doc-test fence attribute verifies that an example still compiles against your API while skipping runtime execution (for example, an infinite TCP accept loop)?"
+  options={[
+    "```ignore",
+    "```no_run",
+    "```compile_fail",
+    "```skip"
+  ]}
+  answer={1}
+  explanation="`no_run` instructs `rustdoc` to compile the example during `cargo test` without running the resulting binary, preventing example code from drifting out of date without hanging tests on network I/O."
+  conceptLink="/docs/cargo/publishing"
+  conceptLabel="Next: Publishing Crates to crates.io"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "`///` documents the following item; `//!` documents the enclosing crate or module.",
+    "Code fences inside `///` are executed automatically as doctests by `cargo test`.",
+    "Use `# ` lines to hide setup boilerplate in HTML docs while keeping doctests self-contained, and `no_run` for I/O examples that shouldn't execute in CI.",
+    "Follow `# Examples`, `# Errors`, `# Panics`, and `# Safety` headings alongside checked `[`intra-doc`]` links."
+  ]}
+/>
+
+**Next:** [Publishing Crates](/docs/cargo/publishing) · [`rustfmt` and Clippy](/docs/cargo/tools) · **Reference:** [The rustdoc Book](https://doc.rust-lang.org/rustdoc/)

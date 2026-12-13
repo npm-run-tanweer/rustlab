@@ -1,13 +1,89 @@
-# Compiler Error Index
+# Compiler Error Code Index
 
-Common `rustc` error codes and how to resolve them:
+Rust's compiler diagnostics (`rustc`) are famously helpful—often printing exact line spans, explanation notes, and concrete fixes. Even better, you can run **`rustc --explain E0382`** in any terminal to read offline built-in lessons and examples for every error code!
 
-| Code | Meaning | Fix |
-|------|---------|-----|
-| **E0382** | Use of moved value | Borrow (`&T`) or `.clone()` |
-| **E0384** | Reassigning immutable variable | Add `mut` or shadow with `let` |
-| **E0499** | Two mutable borrows at once | Separate borrow scopes |
-| **E0502** | Mutable + immutable borrow overlap | Finish reading before `&mut` |
-| **E0106** | Missing lifetime specifier | Annotate `'a` or return owned type |
+Here is a practical field guide to the most frequent compiler error codes across Rust codebases, *why* they happen, and how to fix each one cleanly.
 
-Run `rustc --explain E0382` locally for detailed diagnostics.
+## Ownership & Borrowing Errors
+
+| Code | Compiler Message | Root Cause | Idiomatic Fix | Deep Dive |
+|---|---|---|---|---|
+| **E0382** | `borrow of moved value` / `use of moved value` | A non-`Copy` value (`String`, `Vec`, `Box`) was moved into another binding or function | Pass a reference `&val` instead of moving, or `.clone()` intentionally | [Move Semantics](/docs/ownership/move-semantics) |
+| **E0384** | `cannot assign twice to immutable variable` | Reassigning a `let x = ...` binding without `mut` | Declare `let mut x = ...` or shadow with a new `let x = ...` | [Variables](/docs/fundamentals/variables) |
+| **E0499** | `cannot borrow as mutable more than once at a time` | Overlapping `&mut x` borrows violate exclusivity | Finish using the first `&mut` before creating the second, or split disjoint fields / `split_at_mut` | [Mutable References](/docs/ownership/mutable-references) |
+| **E0502** | `cannot borrow as mutable because it is also borrowed as immutable` | Active `&x` borrow overlaps with `&mut x` (e.g., holding `&v[0]` across `v.push(...)`) | Finish reading `&x` before mutating under NLL, or copy primitive element out first | [Borrowing Rules](/docs/ownership/borrowing-rules) |
+| **E0505** | `cannot move out of ... because it is borrowed` | Moving or dropping an owner while an active reference points to it | Use all active borrows before moving/dropping the owner | [Borrowing Rules](/docs/ownership/borrowing-rules) |
+| **E0507** | `cannot move out of ... behind a shared reference` | Trying to take ownership of a non-`Copy` field/element through `&T` (or `&Option<String>`) | Borrow `&field`, use `.as_deref()`, `.clone()`, or `std::mem::take` (if `&mut`) | [References](/docs/ownership/references) |
+| **E0596** | `cannot borrow ... as mutable, as it is not declared as mutable` | Calling `&mut` method or `&mut x` on an immutable binding or behind `&T` | Mark binding `mut`, accept `&mut T`, or use interior mutability (`RefCell`/`Mutex`) | [Mutable References](/docs/ownership/mutable-references) |
+
+---
+
+## Lifetimes & Closures Errors
+
+| Code | Compiler Message | Root Cause | Idiomatic Fix |
+|---|---|---|---|
+| **E0106** | `missing lifetime specifier` | Function returns a reference (`-> &str`) with ambiguous input lifetime source (2+ inputs or 0 inputs) | Annotate `'a` connecting input to output (`<'a>`), or return an owned `String` | [Lifetimes](/docs/ownership/lifetimes) |
+| **E0515** | `cannot return value referencing local variable` | Attempting to return `&local` to a stack/heap value dropped when function exits | Move ownership out by returning `String` / `Vec<T>` / `T` instead of `&T` | [Dangling References](/docs/ownership/dangling-references) |
+| **E0597** | `... does not live long enough` | Borrow target drops while reference (or struct holding `'a`) is still live | Extend owner's scope above the borrow, or store owned values instead of references | [Dangling References](/docs/ownership/dangling-references) |
+| **E0373** | `closure may outlive current function, but it borrows ...` | Returning a closure or spawning a thread without transferring ownership of locals | Add `move \|\|` (or use `std::thread::scope` for scoped OS threads) | [Closures](/docs/advanced-rust/closures) |
+
+---
+
+## Types, Traits, Patterns & Architecture Errors
+
+| Code | Compiler Message | Root Cause | Idiomatic Fix |
+|---|---|---|---|
+| **E0308** | `mismatched types` | Type mismatch, missing `.into()`, `()` returned because of trailing `;`, or `-> impl Trait` branches differ | Check trailing `;`, add explicit conversions, or use `enum` / `Box<dyn Trait>` | [Functions](/docs/fundamentals/functions) |
+| **E0277** | `the trait bound T: Trait is not satisfied` | Missing `#[derive(Debug/Clone/PartialEq)]`, incompatible `?` error type, or `!Send`/`!Sync` across thread/`tokio::spawn` | Derive needed traits, implement `From` for `?`, or swap `Rc`->`Arc` / drop `MutexGuard` before `.await` | [Trait Bounds](/docs/generics-traits/trait-bounds) |
+| **E0004** | `non-exhaustive patterns` | `match` forgot a variant, value, or fallback after an `if` guard | Cover every variant explicitly or add `_` / range pattern `0..=u8::MAX` | [Pattern Matching](/docs/data-structures/pattern-matching) |
+| **E0038** | `the trait cannot be made into an object` | Using `dyn Trait` on a trait returning `Self` or containing generic methods | Remove `dyn`, return `Box<dyn Trait>`, or gate method with `where Self: Sized` | [Trait Objects](/docs/generics-traits/trait-objects) |
+| **E0072** | `recursive type has infinite size` | Direct recursive `struct` or `enum` field without indirection | Wrap recursive field in `Box<Self>` / `Option<Box<Self>>` | [`Box<T>`](/docs/advanced-rust/box) |
+| **E0117** | `only traits defined in the current crate can be implemented for types defined outside` | Orphan rule violation (`impl ForeignTrait for ForeignType`) | Wrap the external type in a local newtype `struct MyVec(Vec<T>);` | [Traits](/docs/generics-traits/traits) |
+
+---
+
+## Practical Debugging Demo
+
+<CodeComparison
+  leftTitle="Triggers E0382 + E0515"
+  leftStatus="error"
+  leftCode={`fn make_tag() -> &str {
+    let s = String::from("v1");
+    &s // E0515: \`s\` drops here!
+}`}
+  rightTitle="Reads Compiler Hint -> Returns Owned Value"
+  rightStatus="ok"
+  rightCode={`fn make_tag() -> String {
+    String::from("v1")
+}`}
+  caption="Read `rustc` error blocks top-to-bottom: the blue `help:` footer often suggests the exact fix."
+/>
+
+```bash
+# Query built-in offline detailed explanation for ANY error code:
+rustc --explain E0502
+```
+
+<KnowledgeCheck
+  question="You see `E0597: borrowed value does not live long enough` when returning a slice from a helper block `{ let tmp = make_string(); r = &tmp; }`. What is the cleanest fix?"
+  options={[
+    "Add `'static` to `&tmp`",
+    "Either move `tmp`'s binding out to the enclosing scope (or have `{ ... }` evaluate to the owned `String` directly rather than borrowing inside the block)",
+    "Wrap `&tmp` in `unsafe`",
+    "Ignore the warning in `Cargo.toml`"
+  ]}
+  answer={1}
+  explanation="A reference cannot outlive its owner. Either hoist ownership (`let tmp = make_string();`) to a scope that outlives all uses of `r`, or return the owned `String` directly."
+  conceptLink="/docs/reference/editions"
+  conceptLabel="Next: Rust Editions (2015–2024)"
+/>
+
+<KeyTakeaways
+  items={[
+    "Run `rustc --explain EXXXX` offline anytime for clear examples of any error code.",
+    "Always read the full multi-line diagnostic including the `note:` and `help:` suggestions before guessing.",
+    "Borrowing/move errors (`E0382`, `E0499`, `E0502`, `E0597`) almost always resolve cleanly by adjusting borrow order, taking slices, or returning owned types."
+  ]}
+/>
+
+**Reference:** [Rust Compiler Error Index](https://doc.rust-lang.org/error_codes/)

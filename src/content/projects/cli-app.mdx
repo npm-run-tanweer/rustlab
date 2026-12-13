@@ -1,16 +1,170 @@
-# CLI Application
+# Project 1: Build a CLI Application (`grrs`-lite)
 
-Learn how to structure argument parsing, buffered file reading, and clean error exit codes in a Rust CLI. See the full [CLI Book Project](/projects/cli-book) in our Projects hub!
+Command-line tools are one of Rust's greatest sweet spots: they compile to a single zero-dependency static binary, start in ~1 millisecond, handle UTF-8 text and raw OS paths reliably, and never ask users to install a runtime VM.
+
+In this project, you build **`grrs-lite`**—a clean text-search CLI inspired by `grep` and Rust's famous `ripgrep`—while learning argument parsing, buffered streaming I/O (`BufRead`), locked stdout performance, and unit testing. (See also our interactive [CLI Book Project](/projects/cli-book) hub!)
+
+## Architecture Overview
+
+A well-structured Rust CLI separates **binary entry point (`src/main.rs`)** from **testable core logic (`src/lib.rs`)**:
+
+```text
+CLI Args -> Config::parse() -> BufReader<File> -> find_matches(reader, &mut stdout) -> Exit Code
+```
+
+Why separate `find_matches` into accepting generic `reader: impl BufRead` and `writer: impl Write`? Because unit tests can pass an in-memory `&[u8]` slice and a `Vec<u8>` output buffer **without touching real temporary files on disk**!
+
+<CargoArchitectureDiagram kind="testing" />
+
+Prerequisites before continuing:
+- [`Result` and `?`](/docs/error-handling/question-mark)
+- [Testing](/docs/cargo/testing)
+
+---
+
+## Step-by-Step Implementation
+
+### Step 1: Parse Arguments Cleanly (`std::env::args`)
+
+Real production CLIs often use `clap` (`#[derive(Parser)]`), yet understanding raw `std::env::args()` removes all mystery first. Notice we validate and construct an owned `SearchConfig` upfront rather than indexing `args[1]` blindly (which panics!).
+
+### Step 2: Stream Line-by-Line Instead of `fs::read_to_string`
+
+Calling `fs::read_to_string(path)` reads the **entire file into RAM**—crashing or slowing down on a 10 GB log file! Wrapping `File` in `std::io::BufReader` reuses a small internal buffer (typically 8 KB) and streams one line at a time via `.read_line(&mut line)` (preserving the heap allocation via `.clear()`!).
+
+### Complete Runnable Core Logic (Testable Standalone)
 
 ```rust
-fn main() {
-    let args: Vec<String> = vec!["grrs".into(), "ferris".into()];
-    println!("Searching for '{}'", args[1]);
+// Rust 2021 — core testable logic modeled cleanly using std::io::BufRead + Write
+use std::io::{self, BufRead, Write};
+
+#[derive(Debug, PartialEq)]
+struct SearchConfig {
+    pattern: String,
+    case_insensitive: bool,
+}
+
+impl SearchConfig {
+    fn from_args<I>(mut args: I) -> Result<Self, String>
+    where
+        I: Iterator<Item = String>,
+    {
+        let _program = args.next(); // skip executable name
+        let mut case_insensitive = false;
+        let mut pattern = None;
+
+        for arg in args {
+            if arg == "-i" || arg == "--ignore-case" {
+                case_insensitive = true;
+            } else if pattern.is_none() {
+                pattern = Some(arg);
+            }
+        }
+
+        match pattern {
+            Some(p) if !p.is_empty() => Ok(Self {
+                pattern: p,
+                case_insensitive,
+            }),
+            _ => Err(String::from("Usage: grrs-lite [-i] <pattern>")),
+        }
+    }
+}
+
+fn find_matches<R: BufRead, W: Write>(
+    reader: R,
+    config: &SearchConfig,
+    mut out: W,
+) -> io::Result<usize> {
+    let mut matches = 0;
+    let needle_lower = config.pattern.to_lowercase();
+
+    for (idx, line_res) in reader.lines().enumerate() {
+        let line = line_res?;
+        let matched = if config.case_insensitive {
+            line.to_lowercase().contains(&needle_lower)
+        } else {
+            line.contains(&config.pattern)
+        };
+
+        if matched {
+            writeln!(out, "{}: {line}", idx + 1)?;
+            matches += 1;
+        }
+    }
+    Ok(matches)
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Simulated CLI arguments + in-memory input stream:
+    let fake_args = ["grrs-lite", "-i", "rust"].into_iter().map(String::from);
+    let config = SearchConfig::from_args(fake_args)?;
+
+    let sample_file = b"Hello Ferris\nRUST is memory safe\nNo GC pauses\nLearn Rust today\n";
+    let mut output = Vec::new();
+
+    let count = find_matches(&sample_file[..], &config, &mut output)?;
+    print!("{}", String::from_utf8(output)?);
+    println!("Total matches: {count}");
+    Ok(())
 }
 ```
 
 ### Expected Output
 
 ```text
-Searching for 'ferris'
+2: RUST is memory safe
+4: Learn Rust today
+Total matches: 2
 ```
+
+---
+
+## Internal Working: Stdout Locking & Exit Codes
+
+1. **Why Lock `std::io::stdout().lock()` in Tight Output Loops?**
+   Every `println!(...)` locks and unlocks a global `Mutex` around stdout on **each line**. Acquiring `let mut out = io::BufWriter::new(io::stdout().lock());` **once** before calling `find_matches` cuts lock overhead and batches OS write syscalls—giving multi-x throughput on large search outputs!
+2. **Clean Exit Statuses (`ExitCode`):**
+   If `main` returns `Err(e)`, Rust prints `Error: "..."` via `Debug`. Better CLI UX handles `if let Err(e) = run()` inside `main`, prints clean `Display` text to **`eprintln!`** (stderr, keeping piped stdout clean!), and returns `std::process::ExitCode::FAILURE`!
+
+---
+
+## Common Mistakes
+
+1. **Printing errors to `println!` (stdout) instead of `eprintln!` (stderr):** Piping `my_cli | jq` fails if error messages pollute stdout.
+2. **Reading huge files with `fs::read_to_string`:** Always wrap `File::open` in `BufReader::new(file)` for line-oriented search tools.
+
+---
+
+## Exercises & Next Steps
+
+1. Extend `find_matches` using a reusable `let mut line_buf = String::new();` + `reader.read_line(&mut line_buf)` loop instead of `reader.lines()` (which allocates a new `String` per line!).
+2. Add `-c` / `--count` flag support and write 2 unit tests using `&b"..."[..]` verifying case-sensitive vs `-i` behavior cleanly.
+
+<KnowledgeCheck
+  question="Why should `find_matches` accept generic `impl BufRead` and `impl Write` parameters instead of hardcoding `File` and `println!`?"
+  options={[
+    "`File` cannot implement `BufRead`",
+    "Accepting generic `BufRead` / `Write` traits works identically with real files/`StdoutLock` in `main` AND lets unit tests inject fast in-memory `&[u8]` slices and `Vec<u8>` buffers with zero disk I/O",
+    "`println!` fails to compile inside `src/lib.rs`",
+    "Generics automatically enable multithreaded search"
+  ]}
+  answer={1}
+  explanation="Dependency injection via standard `std::io::{BufRead, Write}` traits makes CLI cores pure, deterministic, and blazingly fast to unit-test in memory."
+  conceptLink="/docs/projects/file-parser"
+  conceptLabel="Next Project: Zero-Copy File Parser"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "Split CLI binaries cleanly into `src/lib.rs` (testable logic) and `src/main.rs` (arg parsing + stderr + ExitCode).",
+    "Accept `impl BufRead` / `impl Write` so production uses `BufReader<File>` + `BufWriter<StdoutLock>` while tests use in-memory slices.",
+    "Always send errors/diagnostics to `eprintln!` (stderr) and use non-zero exit codes cleanly on failure."
+  ]}
+/>
+
+**Next Project:** [Zero-Copy File Parser](/docs/projects/file-parser) · **External Resource:** [Command Line Applications in Rust Book](https://rust-cli.github.io/book/index.html)

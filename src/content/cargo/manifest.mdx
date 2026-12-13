@@ -1,18 +1,128 @@
-# Cargo.toml and Cargo.lock
+# `Cargo.toml` and `Cargo.lock`
 
-- **`Cargo.toml`**: Human-authored manifest specifying name, edition, dependencies, and profiles.
-- **`Cargo.lock`**: Exact resolved dependency versions for reproducible builds.
+Every Cargo project is anchored by two files in its root directory: **`Cargo.toml`** (the human-authored *manifest*) and **`Cargo.lock`** (the machine-generated *lockfile*). Confusing what goes in each—or whether to commit `Cargo.lock` to Git—is a classic source of build drift.
+
+## Introduction: Intent (`Cargo.toml`) vs Exact Snapshot (`Cargo.lock`)
+
+- **`Cargo.toml` (TOML format):** Declares *your package metadata, compiler edition, dependency version ranges, features, and compiler profiles*. You edit this file directly (or via `cargo add`).
+- **`Cargo.lock`:** Records the **exact resolved patch versions and SHA-256 checksums** of every direct and transitive crate picked by Cargo's resolver. You **never edit `Cargo.lock` manually**; Cargo maintains it automatically so CI and teammates build identical bytes!
+
+Prerequisites before continuing:
+- [Cargo Commands](/docs/cargo/commands)
+- [Rust Editions](/docs/reference/editions)
+
+---
+
+## Conceptual Explanation
+
+### Anatomy of a Modern `Cargo.toml`
 
 ```toml
 [package]
-name = "rustlab-demo"
+name = "rustlab-cli"
 version = "0.1.0"
-edition = "2024"
+edition = "2024"                  # Locks language edition semantics cleanly!
+rust-version = "1.85"             # Optional MSRV (Minimum Supported Rust Version)
+description = "Interactive CLI inspector"
+license = "MIT OR Apache-2.0"
 
 [dependencies]
+# Caret constraint `"1.0"` matches `>=1.0.0, <2.0.0`
 serde = { version = "1.0", features = ["derive"] }
+thiserror = "2.0"
+
+[dev-dependencies]
+# Compiled ONLY during `cargo test`, `cargo bench`, or examples — excluded from shipped binaries!
+tempfile = "3.10"
+
+[build-dependencies]
+# Compiled only for `build.rs` build scripts (e.g. compiling C bindings or protobufs)
 ```
 
-## Key Takeaways
+### Which Projects Should Commit `Cargo.lock` to Git?
 
-- Commit `Cargo.lock` for binaries/applications; libraries typically omit it so downstream users resolve compatible versions.
+| Project Kind | Commit `Cargo.lock`? | Why? |
+|---|---|---|
+| **Applications, binaries, servers, CLIs** | **YES** (commit it!) | Guarantees every developer, Docker image, and CI pipeline compiles the exact tested dependency tree (`cargo build --locked`). |
+| **Pure library crates (published on crates.io)** | Historically often ignored (now many teams commit it for reproducible CI, while `cargo publish` ignores it!) | Downstream applications ignore library `Cargo.lock` files anyway and resolve compatible versions across all libraries together. |
+
+*(Important clarification: Whenever a library is consumed by a binary, Cargo **ignores the library's `Cargo.lock`** and uses only the binary/workspace's `Cargo.lock`, preventing diamond dependency duplication!)*
+
+---
+
+## Internal Working: Resolver v2, Target Detection, and `--locked`
+
+1. **Package Layout Auto-Discovery:**
+   Cargo automatically maps standard file paths without extra config:
+   - `src/main.rs` → default binary crate (`[[bin]]`)
+   - `src/lib.rs` → library crate (`[lib]`)
+   - `src/bin/*.rs` → additional binaries (`cargo run --bin other`)
+   - `tests/*.rs` → integration test suites
+   - `build.rs` → pre-build script executed before compiling your crate
+2. **Feature Resolver Version (`resolver = "2"` vs `"3"`):**
+   Since Edition 2021, Cargo defaults to **Resolver v2** (and Edition 2024 defaults to **Resolver v3**, MSRV-aware!), ensuring `dev-dependencies` and target-specific OS features (like Windows vs Linux) do **not** accidentally activate extra features in normal production targets!
+3. **Deterministic CI Builds (`--locked` / `--frozen`):**
+   Running `cargo build --locked` in CI fails immediately if `Cargo.toml` changed without updating `Cargo.lock`—catching drifted lockfiles before deploying!
+
+---
+
+## Visual Explanation: Manifest -> Resolver -> Lockfile Graph
+
+Inspect how `Cargo.toml` constraints resolve through the dependency solver into a pinned `Cargo.lock` and target graph:
+
+<CargoArchitectureDiagram kind="dependency-graph" />
+
+---
+
+## Common Mistakes
+
+### 1. Putting Test Crates Under `[dependencies]` Instead of `[dev-dependencies]`
+
+Adding `tempfile` or `criterion` under `[dependencies]` compiles them into your shipped production binary and forces downstream users to download them! Keep test-only helpers inside `[dev-dependencies]`.
+
+### 2. Omitting `edition` (Defaults to Rust 2015!)
+
+If a hand-written `Cargo.toml` leaves out `edition = "2021"` or `"2024"`, Cargo silently compiles the crate as **Rust 2015**, rejecting modern `async`, `dyn Trait`, and 2021 module paths!
+
+---
+
+## Practical Applications
+
+- **Enforcing MSRV (`rust-version`):** Setting `rust-version = "1.80"` warns users cleanly if their toolchain is older than your crate's minimum tested version, and enables Resolver v3 (Edition 2024) to avoid accidentally picking transitive dependencies requiring newer compilers!
+- **Multiple binaries in one package:** Placing `src/bin/server.rs` and `src/bin/migrate.rs` alongside `src/lib.rs` lets both executables share library code cleanly with zero extra workspace boilerplate.
+
+---
+
+## Exercises
+
+1. Inspect a generated `Cargo.toml` and `Cargo.lock` after running `cargo add serde_json`: notice `Cargo.toml` shows `"1.0"` while `Cargo.lock` pins the exact `1.0.x` patch + SHA-256 `checksum`.
+2. Add `[dev-dependencies]` entry and verify `cargo build` does not require it in production binary artifacts while `cargo test` compiles it cleanly.
+
+<KnowledgeCheck
+  question="When an application binary depends on Library A, which `Cargo.lock` file controls the resolved versions used during compilation?"
+  options={[
+    "Library A's `Cargo.lock` overrides the application's lockfile",
+    "Cargo ignores Library A's `Cargo.lock` and resolves all crates into the root application/workspace's `Cargo.lock`",
+    "Both lockfiles are merged side-by-side compiling two duplicate copies of every dependency",
+    "`Cargo.lock` is only used by `cargo clippy`"
+  ]}
+  answer={1}
+  explanation="Only the top-level binary or workspace `Cargo.lock` is respected during resolution. Library lockfiles are ignored by downstream consumers (and omitted by `cargo publish`) so dependencies unify cleanly."
+  conceptLink="/docs/cargo/dependencies"
+  conceptLabel="Next: Dependencies and SemVer"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "`Cargo.toml` states human intent (metadata, edition, compatible version ranges, features); `Cargo.lock` pins exact resolved versions and checksums.",
+    "Always commit `Cargo.lock` for applications/binaries/Docker builds and use `--locked` in CI.",
+    "Separate `[dependencies]`, `[dev-dependencies]` (tests/benches only), and `[build-dependencies]` (`build.rs`).",
+    "Always declare `edition = \"2021\"` or `\"2024\"` explicitly so Cargo never falls back to Rust 2015."
+  ]}
+/>
+
+**Next:** [Dependencies and SemVer](/docs/cargo/dependencies) · [Workspaces](/docs/cargo/workspaces) · **Reference:** [The Cargo Book: Manifest Format](https://doc.rust-lang.org/cargo/reference/manifest.html)

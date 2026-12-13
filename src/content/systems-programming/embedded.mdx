@@ -1,16 +1,177 @@
-# Embedded Rust
+# Embedded Rust (`#![no_std]`)
 
-`#![no_std]` compiles Rust without an OS or heap allocator for microcontrollers and kernels, using only `core`.
+Most programming languages assume an operating system underneath: virtual memory, `malloc`/`free`, threads, filesystems, and stdout. On bare-metal **ARM Cortex-M**, **RISC-V microcontrollers**, OS kernels, bootloaders, and smartcards, **there is no operating system**—only fixed SRAM, Flash ROM, and memory-mapped hardware registers!
+
+Rust excels on bare metal because **`core`** (ownership, slices, `Option`, `Result`, iterators, generics, atomics) requires **zero OS and zero heap allocator**.
+
+## Introduction: The Three-Layer Standard Library (`core`, `alloc`, `std`)
+
+Rust splits its standard ecosystem cleanly into three nested crates:
+
+| Layer | Needs OS? | Needs Heap Allocator? | What Lives Here |
+|---|---|---|---|
+| **`core`** | No | **No** | Primitives, `&`/`&mut`, `Option`, `Result`, `Iterator`, slices, `Pin`, `Future`, `Cell`, `Atomic*` |
+| **`alloc`** | No | **Yes** (`#[global_allocator]`) | `Box`, `Vec`, `String`, `Rc`, `Arc`, `BTreeMap` |
+| **`std`** | **Yes** | **Yes** | `println!`, `std::fs`, `std::net`, `std::thread`, `Mutex` (OS backed), `HashMap` (OS entropy seed!) |
+
+Putting **`#![no_std]`** at the top of `src/lib.rs` (or `src/main.rs`) unplugs `std`, leaving 100% of `core` working at zero OS overhead!
+
+Prerequisites before continuing:
+- [Cargo Features](/docs/cargo/features)
+- [Struct Layout (`#[repr(C)]`)](/docs/systems-programming/struct-layout)
+
+---
+
+## Conceptual Explanation
+
+### Writing Portable `#![no_std]` Libraries (Testable on Desktop!)
+
+Even without microcontroller hardware on your desk, notice how clean `#![no_std]` library code looks—and how easily **conditional `#[cfg_attr(not(test), no_std)]` lets `cargo test` still run on your laptop**!
 
 ```rust
-// #![no_std] crates use core::* instead of std::*
+// In a `#![no_std]` library (`src/lib.rs`):
+#![cfg_attr(not(any(test, feature = "std")), no_std)]
+
+// Use `core::` instead of `std::` so code compiles BOTH with AND without an OS!
+use core::fmt;
+
+/// Fixed-capacity stack ring buffer — ZERO heap allocations required!
+pub struct RingBuffer<T, const N: usize> {
+    slots: [Option<T>; N],
+    write_idx: usize,
+    len: usize,
+}
+
+impl<T: Copy, const N: usize> RingBuffer<T, N> {
+    pub const fn new() -> Self {
+        Self {
+            slots: [None; N],
+            write_idx: 0,
+            len: 0,
+        }
+    }
+
+    pub fn push(&mut self, item: T) {
+        if N == 0 {
+            return;
+        }
+        self.slots[self.write_idx] = Some(item);
+        self.write_idx = (self.write_idx + 1) % N;
+        if self.len < N {
+            self.len += 1;
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+}
+
 fn main() {
-    println!("Explore embedded targets via rustup target add thumbv7em-none-eabihf.");
+    let mut ring: RingBuffer<u16, 4> = RingBuffer::new();
+    ring.push(10);
+    ring.push(20);
+    ring.push(30);
+    println!("ring buffer length = {} (0 heap bytes used!)", ring.len());
 }
 ```
 
 ### Expected Output
 
 ```text
-Explore embedded targets via rustup target add thumbv7em-none-eabihf.
+ring buffer length = 3 (0 heap bytes used!)
 ```
+
+Look closely at **`pub const fn new() -> Self`**: embedded targets initialize static globals in Flash/RAM at compile time using `const fn`, eliminating startup initialization bugs!
+
+---
+
+## Internal Working: Bare-Metal Binary Anatomy (`#![no_main]`, Panic Handler, PAC/HAL)
+
+When compiling an actual firmware ELF for a microcontroller (e.g., `rustup target add thumbv7em-none-eabihf`):
+
+1. **`#![no_std]` + `#![no_main]`:**
+   Without an OS `crt0` entrypoint calling `main()`, firmware boots straight from the chip's reset vector using an entry macro like `#[cortex_m_rt::entry] fn main() -> !`.
+2. **Mandatory `#[panic_handler]`:**
+   Without OS stderr to print to, every `#![no_std]` binary must define one `#[panic_handler] fn panic(_info: &core::panic::PanicInfo) -> !` deciding whether to blink an error LED, log via RTT probe, reset the chip, or halt (`panic-halt`).
+3. **Hardware Abstraction Layers (PAC -> `embedded-hal`):**
+   - **PAC (Peripheral Access Crate):** Auto-generated from chip vendor `.svd` files giving type-safe bitfield access to hardware registers (`volatile` reads/writes so LLVM doesn't optimize away MMIO registers!).
+   - **`embedded-hal` traits + `embassy` async:** Device drivers (sensors, OLED screens, LoRa radios) written against generic `embedded-hal` SPI/I2C traits run identically across STM32, nRF52, RP2040, and ESP32 chips—and **Rust ownership prevents two peripherals from accidentally configuring the same GPIO pin simultaneously at compile time**!
+
+---
+
+## Visual Explanation: Crate Layering (`core` -> `alloc` -> `std`)
+
+Compare OS-dependent `std` apps against `no_std` firmware using `core` (and optional `alloc` / fixed-capacity buffers like `heapless`):
+
+<CodeComparison
+  leftTitle="Requires OS (std)"
+  leftStatus="neutral"
+  leftCode={`fn log_samples(vals: &[u16]) {
+    let mut v = Vec::new(); // Needs global heap allocator!
+    v.extend_from_slice(vals);
+    println!("{v:?}");      // Needs OS stdout syscall!
+}`}
+  rightTitle="Bare-Metal Ready (core / no_std)"
+  rightStatus="ok"
+  rightCode={`// Fixed stack/static buffer (or crate \`heapless::Vec<u16, 16>\`):
+pub fn max_sample(vals: &[u16]) -> Option<u16> {
+    vals.iter().copied().max() // Pure \`core::iter\` — 0 heap, 0 OS!
+}`}
+  caption="Writing core algorithms against `&[T]` and `core::` makes crates naturally portable across servers, WASM, and microcontrollers."
+/>
+
+---
+
+## Common Mistakes
+
+### 1. Importing `std::...` Inside a `#![no_std]` Crate
+
+In `#![no_std]` crates, write `use core::fmt;`, `use core::mem::size_of;`, and `use core::marker::PhantomData;` instead of `std::*`! (`std` simply re-exports `core`.)
+
+### 2. Using Ordinary Pointer Reads/Writes on Hardware MMIO Registers Instead of `read_volatile` / `write_volatile`
+
+LLVM optimizes away repeated reads/writes to normal memory addresses! Reading hardware status registers or writing DMA bits requires `core::ptr::read_volatile` / `write_volatile` (handled cleanly for you by `svd2rust` PAC crates).
+
+---
+
+## Practical Applications
+
+- **Real-time bare-metal async (`Embassy`):** Runs async/await GPIO interrupts, USB, BLE, and Ethernet stacks directly on microcontrollers with **zero heap allocations**!
+- **Linux kernel modules & Hypervisors:** Rust in the Linux kernel, Android firmware, and Firecracker microVM components rely directly on `#![no_std]` / `alloc` discipline and ownership-verified driver safety.
+
+---
+
+## Exercises
+
+1. Convert a library helper module (e.g., CRC checksum or fixed parser) to import strictly from `core::` instead of `std::`, add `#![cfg_attr(not(test), no_std)]`, and verify `cargo test` passes!
+2. Inspect available embedded compiler targets locally by running `rustup target list | Select-String thumb` (Windows PowerShell) or `grep thumb` (Unix).
+
+<KnowledgeCheck
+  question="Why does Rust compile-time ownership provide a unique advantage in embedded device drivers (HALs) compared to C?"
+  options={[
+    "Rust microcontrollers include a hardware garbage collector",
+    "Taking a peripheral or GPIO pin by value (`mut pin: Pin<PA5>`) uses Rust's move semantics so no two drivers can accidentally claim or reconfigure the same physical pin simultaneously—caught at compile time with zero runtime overhead",
+    "Rust automatically installs C drivers over USB",
+    "`#![no_std]` compiles directly to Python bytecode"
+  ]}
+  answer={1}
+  explanation="By modeling hardware peripherals and pins as unique affine types (`move` semantics + typestate generics like `Pin<PA5, Output>`), impossible hardware conflicts become compile-time errors!"
+  conceptLink="/docs/systems-programming/wasm"
+  conceptLabel="Next: WebAssembly (wasm32)"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "`#![no_std]` builds against `core` with zero OS or heap requirement; opt into `alloc` only when a heap allocator exists.",
+    "Prefer `core::*` imports in utility libraries so downstream `#![no_std]` users can adopt your crate effortlessly.",
+    "Bare-metal binaries declare `#![no_main]` and one `#[panic_handler]`, and use `const fn` / static fixed buffers (`heapless`) to skip dynamic allocation.",
+    "Rust ownership + typestate enforces exclusive pin/peripheral configuration at compile time with zero runtime checks."
+  ]}
+/>
+
+**Next:** [WebAssembly (`wasm32`)](/docs/systems-programming/wasm) · [Project: Build a CLI App](/docs/projects/cli-app) · **Reference:** [The Embedded Rust Book](https://docs.rust-embedded.org/book/)

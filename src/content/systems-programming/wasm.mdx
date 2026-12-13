@@ -1,12 +1,160 @@
-# WebAssembly
+# WebAssembly (`wasm32`)
 
-Rust compiles natively to `wasm32-unknown-unknown` for near-native speed in browsers, edge workers, and plugins.
+Running near-native systems code inside a web browser sandbox, edge compute isolate (Cloudflare Workers, Fastly), or cross-platform plugin engine (Envoy, Zellij, Wasmtime) used to require brittle C/C++ Emscripten toolchains.
 
+Because Rust needs **no runtime garbage collector** and LLVM targets WebAssembly natively, **Rust is one of the premier languages for compiling clean, compact WebAssembly (`.wasm`) modules**.
+
+## Introduction: Two WebAssembly Targets (`unknown-unknown` vs `wasi`)
+
+Rust supports two major 32-bit WebAssembly compilation targets via `rustup`:
+
+| Target Triple | Environment | Standard Library (`std::fs` / clocks)? | Primary Use Case |
+|---|---|---|---|
+| **`wasm32-unknown-unknown`** | Web browsers, custom JS hosts | No OS syscalls (`std::fs` / `Instant` stub or error unless bridged via JS) | Frontend/browser apps (`wasm-bindgen`, image/audio/CAD editors, RustLab client snippets) |
+| **`wasm32-wasip1` / `wasm32-wasip2`** *(formerly `wasm32-wasi`)* | Standalone runtimes (`Wasmtime`, `Wasmer`, edge servers) | **Yes** — sandboxed capability-based filesystem, stdio, and clocks via **WASI**! | CLI plugins, serverless edge compute, sandboxed untrusted code execution |
+
+Prerequisites before continuing:
+- [Cargo Features](/docs/cargo/features)
+- [Build Profiles](/docs/cargo/profiles)
+
+---
+
+## Conceptual Explanation
+
+### 1. Compiling & Exporting Rust Functions to Browser JS (`wasm-bindgen`)
+
+First install the compiler target once:
 ```bash
 rustup target add wasm32-unknown-unknown
-cargo build --target wasm32-unknown-unknown --release
 ```
 
-## Key Takeaways
+For rich types (`String`, structs, DOM APIs) across JavaScript and Wasm, use `wasm-bindgen` (`crate-type = ["cdylib"]`):
 
-- Use `wasm-bindgen` / `wasm-pack` to exchange strings and structs with JavaScript.
+```rust
+// In a `wasm-bindgen` crate (`Cargo.toml`: `crate-type = ["cdylib"]`, `wasm-bindgen = "0.2"`):
+// use wasm_bindgen::prelude::*;
+//
+// #[wasm_bindgen]
+// pub fn fibonacci(n: u32) -> u64 {
+//     let (mut a, mut b) = (0_u64, 1_u64);
+//     for _ in 0..n {
+//         (a, b) = (b, a + b);
+//     }
+//     a
+// }
+
+// Equivalent standalone bare `wasm32-unknown-unknown` / native logic:
+pub extern "C" fn fibonacci(n: u32) -> u64 {
+    let (mut a, mut b) = (0_u64, 1_u64);
+    for _ in 0..n {
+        (a, b) = (b, a + b);
+    }
+    a
+}
+
+fn main() {
+    println!("fib(10) = {}", fibonacci(10));
+}
+```
+
+### Expected Output
+
+```text
+fib(10) = 55
+```
+
+### 2. Compiling Standalone WASI Binaries (`wasm32-wasip1`)
+
+For CLI tools or sandboxed plugins talking to stdout/stdin outside the browser:
+
+```bash
+rustup target add wasm32-wasip1
+cargo build --target wasm32-wasip1 --release
+wasmtime target/wasm32-wasip1/release/my_app.wasm
+```
+
+*(Note: `wasm32-wasi` was renamed to `wasm32-wasip1` in modern Rust toolchains while adding `wasm32-wasip2` Component Model support!)*
+
+---
+
+## Internal Working: Linear Memory, Boundary Marshaling, and Size Tuning
+
+1. **Flat Linear Memory Model:**
+   A Wasm module owns a single sandboxed contiguous byte array (`WebAssembly.Memory`, allocated in 64 KB pages)—**completely isolated from the host browser tab or OS filesystem** unless the host explicitly passes capabilities (WASI) or JS bindings!
+2. **Why Passing `String` Across JS ↔ Wasm Costs a Copy (`wasm-bindgen`):**
+   WebAssembly primitives are just numbers (`i32`, `i64`, `f32`, `f64`). JavaScript UTF-16 `string` objects live on the V8 JS garbage-collected heap, whereas Rust UTF-8 `String` bytes live inside Wasm linear memory. `wasm-bindgen` automatically generates JS glue code that allocates inside Wasm linear memory and encodes UTF-16 ↔ UTF-8 cleanly via `TextEncoder`/`TextDecoder`!
+   *(Perf tip: Avoid calling JS ↔ Wasm across tiny 1-character calls inside tight loops—batch work inside Rust over contiguous slices so boundary crossing happens once!)*
+3. **Shrinking `.wasm` Binary Size (`opt-level = "z"` + `wasm-opt`):**
+   In `Cargo.toml`:
+   ```toml
+   [profile.release]
+   opt-level = "z"      # Optimize aggressively for smallest binary size
+   lto = true           # Cross-crate dead code elimination
+   codegen-units = 1
+   panic = "abort"      # Drops ~20–40KB of unwinding tables!
+   strip = "symbols"
+   ```
+   Follow with Binaryen's `wasm-opt -Oz` to cut browser download payloads down to tens of kilobytes!
+
+---
+
+## Visual Explanation: Rust -> Wasm Linear Memory Boundary
+
+Compare native execution vs compiling Rust cleanly into a sandboxed Wasm target:
+
+<CompilationPipeline step="all" />
+
+---
+
+## Common Mistakes
+
+### 1. Assuming `wasm32-unknown-unknown` Supports `std::time::Instant::now()` or `std::thread::spawn`
+
+On bare `wasm32-unknown-unknown` in browsers, calling `std::time::Instant::now()` or `std::fs::read` **panics at runtime** ("time not implemented on this platform")! Use JS-bridged crates (`web-time`, `gloo-timers`, `web-sys`), or target `wasm32-wasip1` when running inside WASI runtimes.
+
+### 2. Leaving `std::thread` Blocking Calls Inside Web Main Thread Wasm
+
+Blocking the browser main UI thread freezes animations and clicks cleanly—run heavy Wasm computation inside a **Web Worker** (just like RustLab's client-side WASI runner!).
+
+---
+
+## Practical Applications
+
+- **Browser creative & CAD apps (Figma, Rive, Polars WASM, Typst):** Heavy rendering, vector math, audio DSP, and parsers run near-native client-side with zero server latency.
+- **Sandboxed plugin runtimes & edge functions:** Hosting untrusted user plugins cleanly inside `Wasmtime` with strict fuel/memory limits and capability-based WASI isolation.
+
+---
+
+## Exercises
+
+1. Check installed targets with `rustup target list --installed`, add `wasm32-wasip1` or `wasm32-unknown-unknown`, and inspect the output `.wasm` file size before vs after `[profile.release] opt-level = "z"` + `lto = true` + `panic = "abort"`.
+2. Explain why passing a huge `&[u8]` buffer to a Wasm function in batches beats calling a Wasm getter 1,000,000 times from JavaScript.
+
+<KnowledgeCheck
+  question="What is the primary difference between compiling Rust to `wasm32-unknown-unknown` vs `wasm32-wasip1`?"
+  options={[
+    "`wasm32-unknown-unknown` runs only on Windows, while `wasm32-wasip1` runs only on macOS",
+    "`wasm32-unknown-unknown` provides minimal host assumptions (ideal for browsers via `wasm-bindgen` where JS provides DOM/I/O), whereas `wasm32-wasip1` targets WASI runtimes (`Wasmtime`/`Wasmer`) providing capability-sandboxed stdio, filesystem, and clocks",
+    "`wasm32-wasip1` enables `unsafe` raw hardware pointer dereferencing outside the sandbox",
+    "`wasm32-unknown-unknown` automatically multithreads across OS cores"
+  ]}
+  answer={1}
+  explanation="Browser Wasm (`wasm32-unknown-unknown`) has no POSIX-like OS layer and interacts with browser APIs via JavaScript glue (`wasm-bindgen`). WASI (`wasm32-wasip1`/`p2`) standardizes capability-based stdio, files, and clocks for non-browser hosts."
+  conceptLink="/docs/projects/cli-app"
+  conceptLabel="Next Module: Hands-On Rust Projects"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "Use `wasm32-unknown-unknown` + `wasm-bindgen` for browser apps, and `wasm32-wasip1` (`wasmtime`) for standalone CLI/plugin sandboxes.",
+    "Wasm executes inside an isolated linear memory sandbox; cross-boundary string/array calls copy between JS and Wasm memory.",
+    "Shrink `.wasm` payloads cleanly with `opt-level = \"z\"`, `lto = true`, `panic = \"abort\"`, `strip = \"symbols\"`, and `wasm-opt -Oz`.",
+    "Never call blocking `std::fs`, `std::thread`, or `Instant::now()` directly on bare `wasm32-unknown-unknown` browser targets."
+  ]}
+/>
+
+**Next Module:** [Project 1: CLI App (`rg`-lite)](/docs/projects/cli-app) · [Standard Library Reference](/docs/reference/std) · **Reference:** [Rust and WebAssembly Book](https://rustwasm.github.io/docs/book/)

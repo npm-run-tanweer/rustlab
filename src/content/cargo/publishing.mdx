@@ -1,13 +1,133 @@
 # Publishing Crates
 
-Publish reusable libraries to [crates.io](https://crates.io) with `cargo publish` after verifying metadata, README, license, and `cargo package --list`.
+Once your library passes tests and has crisp documentation, sharing it with the Rust community via **`crates.io`** takes just a couple of Cargo commands. Because **published versions on `crates.io` are permanent and immutable**, understanding metadata, packaging checks, and SemVer yanking prevents costly publishing mistakes.
+
+## Introduction: Preparing a Crate for Public Distribution
+
+Before publishing to `crates.io`, `Cargo.toml` requires basic metadata so users know what the crate does, who wrote it, and under what license they can use it:
+- `name` (globally unique on `crates.io`)
+- `version` (SemVer `MAJOR.MINOR.PATCH`)
+- `edition` (`"2021"` or `"2024"`)
+- `license` (SPDX expression like `"MIT OR Apache-2.0"`, the Rust ecosystem standard!)
+- `description` (short summary)
+- `repository` / `documentation` / `readme = "README.md"` (recommended!)
+
+Prerequisites before continuing:
+- [`Cargo.toml` and `Cargo.lock`](/docs/cargo/manifest)
+- [Dependencies and SemVer](/docs/cargo/dependencies)
+- [Documentation](/docs/cargo/documentation)
+
+---
+
+## Conceptual Explanation
+
+### Required Metadata & Pre-Publish Checklist
+
+```toml
+# Cargo.toml ready for crates.io
+[package]
+name = "tiny-port-parser"
+version = "0.1.0"
+edition = "2024"
+description = "Zero-dependency TCP port parser and validator"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/example/tiny-port-parser"
+readme = "README.md"
+keywords = ["network", "parser", "port"]
+categories = ["network-programming", "parsing"]
+# Keep tarball clean (exclude fixtures/screenshots!)
+exclude = ["tests/huge_fixtures/", ".github/"]
+```
+
+### Safe Step-by-Step Publish Workflow
 
 ```bash
-cargo login
+# 1. Inspect EVERY file that will be packed into the `.crate` archive!
+cargo package --list
+
+# 2. Verify clean build from the packaged tarball in an isolated directory:
 cargo publish --dry-run
+
+# 3. Log in once (GitHub account -> crates.io API token; never commit tokens!)
+cargo login
+
+# 4. Upload to crates.io (triggers automatic docs.rs build!)
 cargo publish
 ```
 
-## Key Takeaways
+---
 
-- Published crate versions are immutable; test thoroughly with `--dry-run` first.
+## Internal Working: Immutability, Yanking, and Workspace Releases
+
+1. **Why Published Versions Cannot Be Overwritten or Deleted:**
+   Once `my-crate 1.2.0` goes live on `crates.io`, anyone worldwide might pin it in their `Cargo.lock`. Allowing silent edits or deletions would break reproducible builds and enable supply-chain tampering!
+2. **Fixing a Broken Release (`cargo yank`):**
+   If you accidentally publish `1.2.0` with a serious bug:
+   - Publish a patched `1.2.1` right away.
+   - Run `cargo yank --version 1.2.0`.
+   - **What yanking does:** Prevents *new* projects without an existing `Cargo.lock` entry from resolving `1.2.0`, while letting projects whose `Cargo.lock` already pinned `1.2.0` continue building until they upgrade (`cargo update`). (Never `yank` just to "clean up" old versions!)
+3. **Why `path = "../foo"` Dependencies Must Also Declare `version`:**
+   If Crate A in a workspace depends on sibling Crate B (`path = "../b"`), you must specify **both** `{ path = "../b", version = "0.1.0" }` before `cargo publish`, because `crates.io` strips local `path` attributes and resolves published crates via SemVer! (And you must publish B before A, or use workspace publishing tools like `cargo-release`.)
+
+---
+
+## Visual Explanation: Package -> Verify -> Publish Flow
+
+Trace what `cargo publish --dry-run` verifies before uploading a `.crate` tarball to `crates.io`:
+
+<CompilationPipeline step="cargo-build" />
+
+---
+
+## Common Mistakes
+
+### 1. Accidentally Uploading Sensitive Test Fixtures or Huge Assets
+
+Forgot `exclude`? Without checking `cargo package --list`, a 40 MB sample video or local `.env` scratch file in your repo could be packed into the immutable `.crate` tarball (which also rejects uploads over 10 MB!). Always run `cargo package --list` first!
+
+### 2. Breaking Public APIs Inside a Patch or Minor Version Bump
+
+Renaming a public field, changing an error enum (without `#[non_exhaustive]`), or dropping a public method inside `1.0.x -> 1.1.0` breaks downstream callers unexpectedly via Cargo's caret range! Run **`cargo semver-checks`** before tagging minor/patch releases!
+
+---
+
+## Practical Applications
+
+- **Automated releases in CI:** Pair `cargo-release` (or `release-plz`) with `cargo semver-checks` and `crates.io` Trusted Publishing (OIDC GitHub Actions tokens—no long-lived API secrets!).
+- **Dual-licensing (`MIT OR Apache-2.0`):** Adopting Rust's own dual license avoids friction in both open-source and commercial enterprise adopters.
+
+---
+
+## Exercises
+
+1. Run `cargo package --list --allow-dirty` inside a sample workspace/library directory to inspect exactly which files Cargo packs vs ignores (`.gitignore` rules apply automatically unless overridden with `include`/`exclude`).
+2. Add `license = "MIT OR Apache-2.0"` and `description` to a test library and verify `cargo publish --dry-run` passes cleanly.
+
+<KnowledgeCheck
+  question="What does `cargo yank --version 1.0.2` do on `crates.io`?"
+  options={[
+    "Permanently deletes version 1.0.2 from crates.io servers, breaking existing `Cargo.lock` builds",
+    "Prevents new builds without an existing `Cargo.lock` entry from picking 1.0.2, while preserving reproducibility for existing projects already locked to 1.0.2",
+    "Automatically upgrades every dependent crate worldwide to 1.0.3",
+    "Allows overwriting version 1.0.2 with new code"
+  ]}
+  answer={1}
+  explanation="`crates.io` versions are immutable. Yanking stops *new* dependency resolutions from selecting a broken release while keeping existing `Cargo.lock` snapshots reproducible."
+  conceptLink="/docs/cargo/tools"
+  conceptLabel="Next: rustfmt and Clippy"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "Include `license`, `description`, `edition`, and `readme` in `Cargo.toml` before publishing.",
+    "Always inspect `cargo package --list` and validate with `cargo publish --dry-run` (and `cargo semver-checks`) first.",
+    "Published crate versions are immutable; use `cargo yank` (and publish a patched version) if a bad release goes out.",
+    "Include explicit `version` alongside `path` for sibling workspace dependencies before publishing."
+  ]}
+/>
+
+**Next:** [`rustfmt` and Clippy](/docs/cargo/tools) · [Memory Architecture](/docs/systems-programming/memory) · **Reference:** [The Cargo Book: Publishing](https://doc.rust-lang.org/cargo/reference/publishing.html)

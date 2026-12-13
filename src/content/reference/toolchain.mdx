@@ -1,12 +1,102 @@
-# Toolchain Reference
+# Rust Toolchain Reference
 
-| Tool | Purpose |
-|------|---------|
-| **rustup** | Installs and switches toolchains (`stable`, `beta`, `nightly`) and targets |
-| **rustc** | Compiles Rust crates into machine code or WASM |
-| **cargo** | Package manager, build system, and test runner |
-| **rustfmt** | Automatic code formatter |
-| **clippy** | Idiomatic Rust linter |
-| **rust-analyzer** | IDE language server |
+Installing Rust via **`rustup`** sets up a cohesive, cross-platform engineering suite—no fragmented third-party compiler installers or mismatched package managers required.
 
-Install the official toolchain at [rust-lang.org/tools/install](https://rust-lang.org/tools/install/).
+Here is your complete map to every binary in the official Rust toolchain, plus essential productivity extensions (`miri`, `rust-analyzer`, `rust-toolchain.toml`).
+
+## Core Toolchain Matrix
+
+| Tool | Managed By | Role | Common Command |
+|---|---|---|---|
+| **`rustup`** | Official installer | Installs, updates, and switches Rust toolchains (`stable`, `beta`, `nightly`) and cross-compile targets | `rustup update` / `rustup target add ...` |
+| **`rustc`** | `rustup` | The Rust compiler itself (invoked under the hood by Cargo) | `rustc --version` / `rustc --explain E0382` |
+| **`cargo`** | `rustup` | Build manager, package resolver, test runner, and workspace coordinator | `cargo check`, `cargo test`, `cargo build --release` |
+| **`rustfmt`** | `rustup component` | Enforces consistent community formatting across files | `cargo fmt -- --check` |
+| **`clippy`** | `rustup component` | 700+ semantic lints catching allocations, logic bugs, and idioms | `cargo clippy --all-targets` |
+| **`rustdoc`** | `rustup` | Builds searchable HTML API docs + verifies doc-comment examples | `cargo doc --no-deps --open` |
+| **`rust-analyzer`** | IDE / `rustup` | Official LSP powering type hints, inline diagnostics, go-to-def, and refactors | Integrated in VS Code, Neovim, Zed, RustRover |
+
+---
+
+## Visual Overview: How Cargo & `rustc` Fit Together
+
+<CargoArchitectureDiagram kind="workspace" />
+
+---
+
+## Essential `rustup` Workflows & Pinning With `rust-toolchain.toml`
+
+### 1. Managing Channels & Cross-Compilation Targets
+
+```bash
+# Update installed toolchains cleanly to latest stable
+rustup update
+
+# List installed components & add Clippy / Rustfmt if missing
+rustup component add clippy rustfmt
+
+# Add cross-compilation targets (e.g., WebAssembly or Linux musl static builds)
+rustup target add wasm32-unknown-unknown
+rustup target add wasm32-wasip1
+rustup target add x86_64-unknown-linux-musl
+
+# Run a single command on nightly without switching your global default:
+cargo +nightly miri test
+```
+
+### 2. Pinning Team Toolchains With `rust-toolchain.toml`
+
+Drop a **`rust-toolchain.toml`** file in your repository root so every teammate and CI runner automatically downloads and uses the identical compiler version and components:
+
+```toml
+# rust-toolchain.toml
+[toolchain]
+channel = "1.85.0"
+components = ["rustfmt", "clippy"]
+targets = ["wasm32-unknown-unknown"]
+```
+
+---
+
+## Power Community Tools (`cargo install ...`) Worth Knowing
+
+| Extension | Command | What It Does |
+|---|---|---|
+| **Miri** (`rustup +nightly component add miri`) | `cargo +nightly miri test` | Interprets your tests in an abstract machine detecting UB, unaligned pointers, and use-after-free in `unsafe` code! |
+| **`cargo-nextest`** | `cargo nextest run` | Ultra-fast, per-process isolated test runner for CI & workspaces |
+| **`cargo-audit` / `cargo-deny`** | `cargo audit` | Scans `Cargo.lock` against RustSec vulnerability advisories & licenses |
+| **`cargo-watch` / `bacon`** | `bacon` | Background terminal checker running `clippy` / `test` on every save |
+| **`cargo-expand`** | `cargo expand` | Prints exact Rust code generated after `macro_rules!` and `#[derive]` expansion! |
+
+---
+
+## Common Mistakes
+
+1. **Installing Rust via OS distro `apt install rustc` instead of `rustup`:** System distro packages are frequently months or years behind (`1.63` vs modern `1.85+`), missing Edition 2024, `cargo add`, and cross-targets. Always install via **[rust-lang.org/tools/install](https://rust-lang.org/tools/install/)**!
+2. **Running `cargo` inside a nested sub-crate ignoring `rust-toolchain.toml`:** Keeping `rust-toolchain.toml` at the repo root makes `rustup` respect it across every subdirectory automatically.
+
+---
+
+<KnowledgeCheck
+  question="What is the purpose of committing a `rust-toolchain.toml` file in the root of a team repository?"
+  options={[
+    "It replaces `Cargo.toml` dependencies",
+    "It tells `rustup` to automatically enforce and install the exact Rust compiler version, components (`clippy`, `rustfmt`), and target triples for anyone running `cargo` inside the repo",
+    "It compiles code into WebAssembly automatically",
+    "It stores private crates.io API tokens"
+  ]}
+  answer={1}
+  explanation="`rust-toolchain.toml` guarantees reproducible compiler versions and components across local developer laptops and CI runners automatically through `rustup`."
+  conceptLink="/docs/getting-started/installation"
+  conceptLabel="Review: Installation & Setup"
+/>
+
+<KeyTakeaways
+  items={[
+    "Install and manage Rust via `rustup` rather than outdated OS package managers.",
+    "Use `rustup target add` for WASM or embedded targets, and `rust-toolchain.toml` to pin exact versions in team repos.",
+    "Keep `cargo fmt`, `cargo clippy`, and `rust-analyzer` active in your editor loop, and use `cargo +nightly miri test` to audit `unsafe` tests."
+  ]}
+/>
+
+**Official Install & Docs:** [rust-lang.org/tools/install](https://rust-lang.org/tools/install/) · [The rustup Book](https://rust-lang.github.io/rustup/)

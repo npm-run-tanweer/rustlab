@@ -1,12 +1,160 @@
 # Performance Profiling
 
-Measure before optimizing using `cargo bench`, `criterion`, `flamegraph`, or `perf`.
+Donald Knuth's famous rule—*"premature optimization is the root of all evil"*—means something specific in systems programming: **never guess where time goes; measure first!** Guessing bottlenecks leads developers to optimize 1% helper functions while ignoring the 85% time sink allocating strings, hashing keys, or waiting on locks.
 
-```bash
-cargo install flamegraph
-cargo flamegraph --release
+## Introduction: Measure -> Diagnose -> Verify
+
+Effective Rust performance tuning follows a tight empirical workflow:
+1. **Compile in Release + Debug Symbols (`[profile.profiling]`):** Real `--release` optimizations paired with function/line symbol tables.
+2. **Microbenchmark with `Criterion` (`criterion` crate) or `divan`:** Statistical outlier filtering, warm-up runs, and `std::hint::black_box` preventing dead-code elimination!
+3. **Sample CPU Stacks (`flamegraph`, `samply`, `perf`):** Pinpoint exact hot call paths visually.
+4. **Track Allocations (`dhat` / `bytehound`) & Assembly (`cargo-show-asm`):** Catch hidden allocator churn and missed vectorization.
+
+Prerequisites before continuing:
+- [Build Profiles](/docs/cargo/profiles)
+- [Zero-Cost Abstractions](/docs/systems-programming/zero-cost)
+
+---
+
+## Conceptual Explanation
+
+### Preventing Compiler Dead-Code Elimination (`std::hint::black_box`)
+
+When benchmarking a pure function, LLVM often computes constant loops at **compile time** and deletes the benchmark loop completely (`0 ns`!)—unless you wrap inputs and outputs in **`std::hint::black_box`** (stabilized in Rust 1.66)!
+
+```rust
+// Rust 2021 (Rust 1.66+ for std::hint::black_box)
+use std::hint::black_box;
+use std::time::Instant;
+
+fn sum_squares(n: u64) -> u64 {
+    (1..=n).map(|x| x * x).sum()
+}
+
+fn main() {
+    let input = black_box(100_000_u64);
+    let start = Instant::now();
+    let result = black_box(sum_squares(input));
+    let elapsed = start.elapsed();
+
+    println!("result={result}, elapsed={elapsed:?}");
+}
 ```
 
-## Key Takeaways
+### Expected Output (Timing Varies by Hardware & Debug vs Release Mode)
 
-- Never profile debug builds; debug mode omits inlining and bounds-check elimination.
+```text
+result=333338333350000, elapsed=45.2µs
+```
+
+### Generating CPU Flamegraphs With `cargo-flamegraph` or `samply`
+
+Add a profiling profile in root `Cargo.toml` so debug symbols stay intact without slowing down optimization:
+
+```toml
+[profile.profiling]
+inherits = "release"
+debug = true
+```
+
+Then run a sampling profiler:
+
+```bash
+# 1. Flamegraph SVG visualization (uses DTrace on macOS / perf on Linux):
+cargo install flamegraph
+cargo flamegraph --profile profiling -- --your-app-flag
+
+# 2. Interactive Firefox Profiler UI (`samply` — works cleanly on macOS/Linux/Windows!):
+cargo install samply
+cargo build --profile profiling
+samply record ./target/profiling/my_app --your-app-flag
+```
+
+---
+
+## Internal Working: Sampling Profilers vs Instrumentation
+
+1. **Statistical Sampling (`perf` / `samply` / `flamegraph`):**
+   Samples the CPU instruction pointer + call stack ~1,000 times per second (1 kHz) via OS hardware performance counters with **< 2% overhead**. Wide plateaus on the resulting flamegraph expose functions consuming the largest share of CPU wall time.
+2. **Heap Profiling (`dhat-rs`):**
+   By overriding `#[global_allocator]` during a local profiling run with `dhat::Alloc`, every `malloc`/`realloc`/`free` is logged to a JSON profile showing **exact stack traces where allocations originated**, total peak bytes, and short-lived temporary allocations (`100k` throws inside one loop!).
+3. **Why `black_box` Works:**
+   `std::hint::black_box(val)` acts as an opaque compiler barrier telling LLVM: *"Assume arbitrary code reads/writes this value—do not constant-fold away the input or skip computing the return value."*
+
+---
+
+## Visual Explanation: Optimization & Benchmarking Pipeline
+
+Compare flawed unoptimized timing against proper `--release` + `black_box` profiling:
+
+<CodeComparison
+  leftTitle="Misleading Benchmark (Debug Mode + Constant Folding)"
+  leftStatus="error"
+  leftCode={`// 1. In debug mode, iterator overhead dominates.
+// 2. In --release, LLVM folds constant \`sum_squares(100)\` into a literal \`338350\`!
+let t = Instant::now();
+let _ = sum_squares(100);
+println!("{:?}", t.elapsed()); // Measures 0ns or compiler noise!`}
+  rightTitle="Accurate: --release + black_box (or Criterion)"
+  rightStatus="ok"
+  rightCode={`let n = std::hint::black_box(100);
+let t = Instant::now();
+let out = std::hint::black_box(sum_squares(n));
+println!("out={out}, elapsed={:?}", t.elapsed());`}
+  caption="Always measure under `--release` / `[profile.profiling]` and fence inputs/outputs with `black_box` (or use `criterion`)."
+/>
+
+---
+
+## Common Mistakes
+
+### 1. Profiling Without `debug = true` in `[profile.release]`
+
+Plain `cargo build --release` leaves line tables sparse (and setting `strip = true` removes function names entirely!), producing unhelpful `[unknown]` hex addresses in `flamegraph` / `perf`! Always use a dedicated `[profile.profiling]` inheriting `"release"` with `debug = true`.
+
+### 2. Comparing Single `Instant::now()` Runs Without Warm-Up or Variance
+
+OS scheduling jitter, CPU frequency scaling (Turbo Boost), and cold instruction/data caches skew single runs wildly. Use **`criterion`** (runs warm-ups + thousands of statistical iterations + detects regressions automatically!).
+
+---
+
+## Practical Applications
+
+- **CI performance regression gates (`criterion` / `iai-callgrind`):** `iai-callgrind` uses Valgrind's Callgrind instruction counter on Linux CI runners to measure **exact deterministic CPU instruction counts and L1/L2 cache misses**—catching 2% regressions even on noisy shared CI VMs!
+- **P99 latency debugging:** Using `tracing` + `tokio-console` for async task poll-time histograms alongside `samply` for CPU flamegraphs.
+
+---
+
+## Exercises
+
+1. Run `cargo run` vs `cargo run --release` on the `sum_squares(black_box(10_000_000))` snippet above and compare exact elapsed time ratios.
+2. Add `[profile.profiling]` with `inherits = "release"` and `debug = true` to a test `Cargo.toml` and verify `cargo build --profile profiling` outputs symbols cleanly.
+
+<KnowledgeCheck
+  question="Why does `cargo flamegraph` need `debug = true` enabled (usually via `[profile.profiling]` inheriting `release`)?"
+  options={[
+    "Because `opt-level = 0` runs faster in flamegraphs",
+    "Because `--release` strips or minimizes DWARF debug symbol tables by default; keeping `debug = true` alongside `opt-level = 3` preserves exact function names and source lines at full release speed",
+    "Because `cargo flamegraph` disables release optimizations automatically",
+    "Because `black_box` only works when `debug = true`"
+  ]}
+  answer={1}
+  explanation="You want `opt-level = 3` (realistic production optimizations) PLUS DWARF symbol tables (`debug = true`) so the profiler maps raw instruction addresses back to Rust function names and lines cleanly."
+  conceptLink="/docs/systems-programming/cache"
+  conceptLabel="Next: CPU Cache Locality"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "Always profile realistic `--release` optimizations (with `debug = true` in a custom `[profile.profiling]` profile).",
+    "Use `std::hint::black_box` (or `criterion` / `divan` crates) so LLVM doesn't constant-fold away benchmark loops.",
+    "Diagnose CPU hotspots with `samply` / `cargo-flamegraph` and heap churn with `dhat-rs`.",
+    "Check generated assembly via `cargo-show-asm` when checking SIMD vectorization or bounds checks."
+  ]}
+/>
+
+**Next:** [Cache Locality](/docs/systems-programming/cache) · [FFI & C Interop](/docs/systems-programming/ffi) · **Reference:** [The Rust Performance Book](https://nnethercote.github.io/perf-book/)

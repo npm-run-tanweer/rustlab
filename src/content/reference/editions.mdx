@@ -1,6 +1,112 @@
-# Rust Editions
+# Rust Editions (`2015`, `2018`, `2021`, `2024`)
 
-Editions (`2015`, `2018`, `2021`, `2024`) allow Rust to evolve ergonomics cleanly while maintaining full backwards compatibility across crates compiled together.
+Unlike Python 2 -> Python 3 splits—where ecosystems fractured for years over incompatible runtimes—Rust evolves breaking syntax ergonomics safely every ~3 years through **Editions** **without ever splitting the ecosystem**.
 
-- **2021**: Disjoint closure field captures, `IntoIterator` for arrays, unified prelude (`TryFrom`).
-- **2024**: Async closures, `gen` reservation, refined RPIT lifetime capture, `unsafe` attributes.
+How? **Every compiler version compiles all editions together seamlessly!** A crate written in `edition = "2024"` can depend on a crate written in `edition = "2015"`, `2018`, or `2021` in the exact same binary!
+
+## Introduction: Opt-In Ergonomics Without Ecosystem Splits
+
+You choose an edition per crate in `Cargo.toml`:
+
+```toml
+[package]
+name = "my_app"
+version = "0.1.0"
+edition = "2024"
+```
+
+Crucial facts about Rust releases vs Editions:
+- **6-week compiler releases (`1.84`, `1.85`, ...):** Add new standard library APIs, optimizations, and non-breaking language features available across **all** editions!
+- **Editions (`2015`, `2018`, `2021`, `2024`):** Exclusively make small *opt-in syntax or default changes* that would otherwise break backwards compatibility (such as reserving new keywords `async`/`gen` or tightening prelude exports).
+
+Prerequisites before continuing:
+- [`Cargo.toml` and `Cargo.lock`](/docs/cargo/manifest)
+- [Cargo Features](/docs/cargo/features)
+
+---
+
+## Edition Comparison Timeline
+
+| Edition | Shipped With | Major Improvements |
+|---|---|---|
+| **Rust 2015** | Rust 1.0 | Initial baseline release (never leave `edition` omitted in new `Cargo.toml` files, as Cargo defaults missing `edition` to 2015!) |
+| **Rust 2018** | Rust 1.31 | Simplified module paths (no `extern crate`), Non-Lexical Lifetimes (**NLL**) as core borrow checker, `async`/`await` keywords, mandatory `dyn Trait` deprecation path for bare `Trait` objects |
+| **Rust 2021** | Rust 1.56 | **Disjoint closure field captures** (closures borrow `s.x` without locking `s.y`), `IntoIterator` for arrays (`for x in [1, 2, 3]` yields values), `TryFrom`/`TryInto`/`FromIterator` in prelude, Cargo **Resolver v2** default, safer panic formatting (`panic!("{x}")` always formats literally) |
+| **Rust 2024** | Rust 1.85 | **`-> impl Trait` captures all in-scope lifetimes by default** (use `+ use<...>` to restrict!), **Cargo Resolver v3 (MSRV-aware)**, `Future` & `IntoFuture` in prelude, `unsafe extern "C"` and `#[unsafe(no_mangle)]` explicit safety markers, `unsafe_op_in_unsafe_fn` warn-by-default, `r#gen` (`gen` reserved keyword), `if let` temporary lifetime tightening (`rustc` drops guard temporaries sooner!) |
+
+---
+
+## Internal Working: How Mixed Editions Link Cleanly Together
+
+1. **Same MIR & ABI Lowering:**
+   Editions only affect **front-end syntax parsing, name resolution/preludes, and a few front-end lowering rules** (like closure capture granularity or temporary drop scopes). Once lowered to HIR/MIR, crates from 2015, 2018, 2021, and 2024 produce identical compatible ABI binaries!
+2. **Automated Edition Migration (`cargo fix --edition`):**
+   Upgrading an existing crate from 2021 -> 2024 doesn't require manual guesswork:
+   ```bash
+   # 1. Apply automated compatibility rewrites while still on 2021:
+   cargo fix --edition
+   # 2. Update `edition = "2024"` in Cargo.toml, then verify:
+   cargo check --all-targets
+   ```
+
+---
+
+## Visual Example: Rust 2021 vs Rust 2024 Key Ergonomic Fixes
+
+<CodeComparison
+  leftTitle="Edition 2021 Nuance (Temporary Drop + Explicit unsafe)"
+  leftStatus="neutral"
+  leftCode={`// 1. Bare \`#[no_mangle]\` & \`extern "C"\` allowed without \`unsafe\` tag:
+#[no_mangle]
+pub extern "C" fn add(a: i32, b: i32) -> i32 { a + b }
+
+// 2. \`if let\` scrutinee MutexGuard temporary stays alive across \`else\`!`}
+  rightTitle="Edition 2024 Clarity (Rust 1.85+)"
+  rightStatus="ok"
+  rightCode={`// 1. Link-impacting FFI attributes explicitly acknowledge safety:
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn add(a: i32, b: i32) -> i32 { a + b }
+
+// 2. \`if let\` temporaries drop BEFORE entering \`else\` branch,
+//    preventing subtle Mutex deadlock bugs!`}
+  caption="Edition 2024 tightens safety annotations (`unsafe extern`) and fixes notorious temporary lock lifetimes in `if let`."
+/>
+
+---
+
+## Common Mistakes
+
+1. **Omitting `edition = "..."` in a custom `Cargo.toml`:** Leaving out `edition` compiles your project under **Rust 2015**, causing confusing import and `async`/`dyn` parse failures!
+2. **Confusing Compiler Version (`1.85`) With Edition (`2024`):** Note `rust-version = "1.85"` specifies the minimum `rustc` version needed to compile your crate; `edition = "2024"` selects the language edition rules. New standard library methods released in Rust 1.86+ work inside `edition = "2021"` too as long as `rustc >= 1.86`!
+
+---
+
+## Practical Applications
+
+- **New projects:** Use **`edition = "2024"`** (on `rustc 1.85+`) or `"2021"` if supporting older enterprise distros/MSRVs (`rustc < 1.85`).
+- **Smooth upgrades:** Run `cargo fix --edition` before flipping `Cargo.toml` to keep diffs clean and automated.
+
+<KnowledgeCheck
+  question={"Can an application compiled with `edition = \"2024\"` depend on a library crate written with `edition = \"2018\"`?"}
+  options={[
+    "No — every crate in the dependency graph must upgrade to `2024` simultaneously",
+    "Yes — all Rust editions compile through the same compiler and link together seamlessly inside one workspace or dependency tree",
+    "Only if the `2018` crate uses `#![no_std]`",
+    "Only via C FFI `extern \"C\"`"
+  ]}
+  answer={1}
+  explanation="Editions are strictly per-crate front-end opt-ins checked by the same `rustc` toolchain. Crates across 2015, 2018, 2021, and 2024 interoperate transparently in one binary."
+  conceptLink="/docs/reference/toolchain"
+  conceptLabel="Next: Rust Toolchain Reference"
+/>
+
+<KeyTakeaways
+  items={[
+    "Always specify `edition = \"2021\"` or `\"2024\"` in `Cargo.toml` so Cargo never defaults to 2015.",
+    "All editions link cleanly together inside the same dependency graph.",
+    "Edition 2024 (Rust 1.85+) brings MSRV-aware Resolver v3, `-> impl Trait` lifetime capture defaults, tightened `if let` drop scopes, and explicit `#[unsafe(no_mangle)]` / `unsafe extern`.",
+    "Migrate existing crates automatically with `cargo fix --edition`."
+  ]}
+/>
+
+**Reference:** [The Rust Edition Guide](https://doc.rust-lang.org/edition-guide/)

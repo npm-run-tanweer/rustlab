@@ -1,26 +1,157 @@
 # Testing
 
-Rust has first-class testing support built right into Cargo: unit tests, integration tests (`tests/`), and doc tests.
+Rust does not force teams to debate test frameworks before writing a single check—a full, fast, parallel test harness lives directly inside `cargo test`.
+
+Cargo discovers and executes **three complementary layers of tests** out of the box:
+1. **Unit tests** inside `src/` (`#[cfg(test)] mod tests`) testing private functions cleanly.
+2. **Integration tests** inside top-level `tests/*.rs` testing your library strictly as an external public consumer.
+3. **Documentation tests (doctests)** verifying every ` ``` ` Rust snippet inside `///` doc comments actually compiles and passes!
+
+Prerequisites before continuing:
+- [Cargo Commands](/docs/cargo/commands)
+- [`Result` and Recoverable Errors](/docs/error-handling/result)
+
+---
+
+## Conceptual Explanation
+
+### Writing Unit Tests (`#[test]`, `#[should_panic]`, Returning `Result`)
 
 ```rust
-pub fn add(a: i32, b: i32) -> i32 { a + b }
+// Rust 2021 (in src/lib.rs or src/main.rs)
+pub fn parse_positive(raw: &str) -> Result<u32, String> {
+    let val: i32 = raw.trim().parse().map_err(|e| format!("{e}"))?;
+    if val <= 0 {
+        return Err(format!("expected > 0, got {val}"));
+    }
+    Ok(val as u32)
+}
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::*; // Can even test private helper functions in the same file!
+
     #[test]
-    fn adds_numbers() {
-        assert_eq!(add(2, 3), 5);
+    fn parses_valid_positive() {
+        assert_eq!(parse_positive(" 42 "), Ok(42));
+    }
+
+    // Tests can return Result<(), String> so setup code can use `?` cleanly!
+    #[test]
+    fn rejects_zero_or_negative() -> Result<(), String> {
+        let err = parse_positive("-5").unwrap_err();
+        if err.contains("expected > 0") {
+            Ok(())
+        } else {
+            Err(format!("unexpected message: {err}"))
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "out of bounds")]
+    fn panics_on_bad_index() {
+        let arr = [1, 2];
+        let idx = 5;
+        assert!(idx < arr.len(), "index {idx} out of bounds");
+    }
+
+    #[test]
+    #[ignore = "slow stress test; run via `cargo test -- --ignored`"]
+    fn expensive_stress_check() {
+        assert_eq!(2 + 2, 4);
     }
 }
 
 fn main() {
-    println!("Run cargo test to execute unit & doc tests.");
+    println!("Run `cargo test` locally to execute unit, integration, and doc tests.");
 }
 ```
 
 ### Expected Output
 
 ```text
-Run `cargo test` to execute unit & doc tests.
+Run `cargo test` locally to execute unit, integration, and doc tests.
 ```
+
+*(And when running `cargo test` in Cargo, output shows `test result: ok. 3 passed; 0 failed; 1 ignored`.)*
+
+### Integration Tests (`tests/` Directory)
+
+Every `.rs` file directly under `tests/` (`tests/api_flow.rs`) compiles as a **completely separate crate** importing `use your_crate_name::*;`—guaranteeing your public module exports (`pub`) are usable by external callers!
+*(Tip: If integration tests share setup helpers, put them in `tests/common/mod.rs`—not `tests/common.rs`—so Cargo doesn't try compiling `common.rs` as an empty test binary!)*
+
+---
+
+## Internal Working: Parallel Execution, Output Capture, and `#[cfg(test)]`
+
+1. **`#[cfg(test)]` Strips Test Code From Shipped Binaries:**
+   Putting unit tests inside `#[cfg(test)] mod tests` ensures test code (and `[dev-dependencies]`) are **completely excluded** from `cargo build` and `cargo build --release`!
+2. **Parallel Thread Harness + Captured Stdout:**
+   By default, `cargo test` runs tests concurrently across OS threads and captures `println!` output for passing tests (printing it only when a test fails). Override cleanly anytime:
+   - `cargo test -- --nocapture` → print live stdout for all tests
+   - `cargo test -- --test-threads=1` → serialize tests (only when touching global process state like env vars or files!)
+   - `cargo test parse` → filter tests whose module/function name contains `parse`
+   - `cargo test -- --ignored` → run only `#[ignore]` stress tests
+
+---
+
+## Visual Explanation: Rust's Three-Tier Test Layout
+
+Inspect where unit tests (`src/`), integration tests (`tests/*.rs`), and doc tests (`///`) live and how Cargo compiles them separately:
+
+<CargoArchitectureDiagram kind="testing" />
+
+---
+
+## Common Mistakes
+
+### 1. Writing `assert!(a == b)` Instead of `assert_eq!(a, b)`
+
+`assert!(a == b)` prints only `assertion failed: a == b` on failure, forcing you to rerun with debug prints. **`assert_eq!(a, b)`** and **`assert_ne!(a, b)`** automatically print both `left` and `right` values via `Debug`! (And the popular `pretty_assertions` dev-dependency highlights character diffs cleanly.)
+
+### 2. Integration Testing a Binary-Only Crate (`src/main.rs` Without `src/lib.rs`)
+
+Cargo integration tests in `tests/` can only `use` items exported from a **`src/lib.rs` library crate**! **Idiomatic pattern:** Keep core application logic in `src/lib.rs` and keep `src/main.rs` as a tiny wrapper calling `your_app::run()`.
+
+---
+
+## Practical Applications
+
+- **Property-based & snapshot testing:** Pair built-in `#[test]` cleanly with `proptest` (randomized shrinking property tests) or `insta` (snapshot testing for compilers/parsers).
+- **Nextest (`cargo nextest run`):** In huge workspaces with hundreds of tests, the community `cargo-nextest` runner executes every test in its own isolated OS process with clean reporting and retries.
+
+---
+
+## Exercises
+
+1. Split a tiny crate into `src/lib.rs` (exporting `pub fn slugify(s: &str) -> String`) and `src/main.rs`, add 2 unit tests in `src/lib.rs`, plus 1 integration test in `tests/slug_integration.rs` importing your crate by name.
+2. Convert one test to return `Result<(), Box<dyn std::error::Error>>` using `?` on `.parse::<u16>()?`.
+
+<KnowledgeCheck
+  question="Why do Rust projects commonly keep core logic in `src/lib.rs` and leave `src/main.rs` as a thin entry point?"
+  options={[
+    "Because `src/main.rs` does not support `#[test]` functions",
+    "Because integration tests under `tests/` and benchmarks can only import public items from a library crate (`src/lib.rs`), not a binary-only `src/main.rs`",
+    "Because `src/main.rs` cannot use external dependencies",
+    "Because `cargo check` skips `src/main.rs`"
+  ]}
+  answer={1}
+  explanation="Unit tests inside `src/main.rs` work fine, but `tests/*.rs` integration tests compile as separate external crates and can only import `pub` items from `src/lib.rs`."
+  conceptLink="/docs/cargo/documentation"
+  conceptLabel="Next: Documentation & Doctests"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "Cargo runs unit tests (`#[cfg(test)]`), integration tests (`tests/*.rs`), and doc tests (`///`) via `cargo test`.",
+    "Unit tests sit alongside private code and get stripped cleanly during normal `cargo build` / `--release`.",
+    "Use `assert_eq!` / `assert_ne!` for clear diff diagnostics, and return `Result<(), E>` from tests using `?`.",
+    "Expose core logic from `src/lib.rs` so `tests/` integration suites can import and test public APIs cleanly."
+  ]}
+/>
+
+**Next:** [Documentation](/docs/cargo/documentation) · [Publishing Crates](/docs/cargo/publishing) · **Reference:** [The Rust Book Ch. 11](https://doc.rust-lang.org/book/ch11-00-testing.html)

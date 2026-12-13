@@ -1,20 +1,153 @@
 # Cache Locality
 
-Contiguous arrays (`Vec<T>`) stay hot in L1/L2 CPU caches compared to pointer-chasing linked lists.
+Modern CPUs execute arithmetic instructions in under half a nanosecond (`~0.3 ns`), yet fetching a single uncached word from main RAM stalls the CPU core for **`~80–100 nanoseconds`**—enough time for the CPU to have executed **hundreds** of arithmetic operations!
+
+Whether an algorithm finishes in 5 milliseconds or 500 milliseconds frequently has less to do with Big-O complexity than with **CPU cache locality**.
+
+## Introduction: Why Memory Layout Governs Real Speed
+
+CPUs fetch memory from RAM in **64-byte cache lines** into ultra-fast L1 (~1 ns), L2 (~4 ns), and L3 (~15 ns) caches:
+- **Spatial locality (Contiguous `Vec<T>` / arrays):** Reading `slice[0]` automatically brings `slice[0..16]` (all 16 `i32`s inside that 64-byte cache line!) into L1 cache, and the hardware prefetcher streams upcoming cache lines ahead of time!
+- **Pointer chasing (`LinkedList`, `Vec<Box<Node>>`, scattered `Rc`s):** Every `-> next` jumps to an arbitrary heap address, stalling on cold RAM cache misses!
+
+Prerequisites before continuing:
+- [Vectors](/docs/data-structures/vectors)
+- [Memory Alignment and Padding](/docs/systems-programming/alignment)
+
+---
+
+## Conceptual Explanation
+
+### Contiguous Arrays & SoA (Struct of Arrays) vs AoS (Array of Structs)
+
+Suppose a game physics engine updates positions of 1,000,000 particles on every frame—only reading `x`, `y`, `vx`, `vy`, never reading the 64-byte `debug_name` or `color_rgba` during the physics pass:
 
 ```rust
-fn sum_contiguous(data: &[u64]) -> u64 {
-    data.iter().sum()
+// Rust 2021
+// Array of Structs (AoS): each Particle sits together in one big struct.
+// Reading `x` loads unused `tag`/`extra` bytes into every 64B cache line!
+struct ParticleAoS {
+    x: f32,
+    y: f32,
+    vx: f32,
+    vy: f32,
+    _metadata: [u8; 48], // 64 bytes per particle -> only 16B useful per cache line!
+}
+
+// Struct of Arrays (SoA): pack hot fields contiguously in parallel Vecs!
+struct ParticlesSoA {
+    x: Vec<f32>,  // 16 consecutive `x` floats fit in ONE 64-byte cache line!
+    y: Vec<f32>,
+    vx: Vec<f32>,
+    vy: Vec<f32>,
+    _metadata: Vec<[u8; 48]>, // Untouched during physics step -> never pollutes L1 cache!
+}
+
+impl ParticlesSoA {
+    fn step_physics(&mut self, dt: f32) {
+        // Pure contiguous float loops auto-vectorize cleanly to AVX2/NEON SIMD!
+        for (x, vx) in self.x.iter_mut().zip(&self.vx) {
+            *x += vx * dt;
+        }
+        for (y, vy) in self.y.iter_mut().zip(&self.vy) {
+            *y += vy * dt;
+        }
+    }
 }
 
 fn main() {
-    let buf: Vec<u64> = (1..=100).collect();
-    println!("sum = {}", sum_contiguous(&buf));
+    let mut world = ParticlesSoA {
+        x: vec![0.0, 1.0, 2.0],
+        y: vec![0.0, 0.0, 0.0],
+        vx: vec![10.0, 20.0, 30.0],
+        vy: vec![1.0, 2.0, 3.0],
+        _metadata: vec![[0; 48]; 3],
+    };
+    world.step_physics(0.5);
+    println!("updated x = {:?}, y = {:?}", world.x, world.y);
 }
 ```
 
 ### Expected Output
 
 ```text
-sum = 5050
+updated x = [5.0, 11.0, 17.0], y = [0.5, 1.0, 1.5]
 ```
+
+Look closely at what changed in `ParticlesSoA::step_physics`:
+1. **4x Higher Useful Cache Density:** Instead of fetching 48 dead metadata bytes alongside every particle, 100% of every fetched 64-byte cache line holds active `x` or `vx` floats!
+2. **SIMD Vectorization:** Sequential `Vec<f32>` loops compile straight into packed SIMD vector registers (`8` floats added per instruction on AVX2!).
+
+---
+
+## Internal Working: Cache Lines, False Sharing, and Cold Fields (`Box<RareError>`)
+
+1. **`Vec<Node>` vs `Vec<Box<Node>>`:**
+   Even when `Vec` holds items sequentially, storing `Vec<Box<Node>>` stores **scattered pointers** sequentially while each `Node` lives anywhere on the heap! Keeping `Node` unboxed (`Vec<Node>`) stores nodes densely side by side in RAM.
+2. **Splitting Hot vs Cold Struct Data (`Box<ColdFields>`):**
+   In huge request/user structs, keeping rarely accessed fields (`Option<Box<AuditDetails>>`) behind a single boxed cold pointer shrinks the hot struct from 128 bytes down to 32 bytes—so **2x–4x more hot entries fit inside L1/L2 CPU cache**!
+3. **Multi-Core False Sharing (`#[repr(align(64))]`):**
+   If Core 0 increments `counters[0]` and Core 1 increments `counters[1]` inside `[AtomicU64; 2]`, **both lie inside the same 64-byte cache line**! CPU cache coherency protocols bounce ownership of that cache line back and forth between cores on every write—crippling parallel scaling! Padding each worker's slot to 64 bytes (`#[repr(align(64))]`) eliminates false sharing completely.
+
+---
+
+## Visual Explanation: Contiguous `Vec<T>` vs Pointer Chasing
+
+Compare contiguous sequential elements in L1 cache lines against pointer-chasing heap indirections:
+
+<DataStructureDiagram kind="vec" />
+
+---
+
+## Common Mistakes
+
+### 1. Reaching for `std::collections::LinkedList`
+
+In Rust, **`Vec` and `VecDeque` outperform `LinkedList` almost everywhere**—even for mid-list workloads under tens of thousands of elements—because `LinkedList` incurs a heap allocation and cache miss on every single node! (Only consider `LinkedList` when you literally need O(1) cursor splicing at held positions with huge non-movable elements.)
+
+### 2. Sharing Adjacent Atomics `[AtomicU64; N]` Across Worker Threads
+
+Putting per-thread metrics side-by-side without cache-line alignment causes silent false-sharing bottlenecks where 8 threads run **slower** than 1 thread!
+
+---
+
+## Practical Applications
+
+- **Entity Component Systems (ECS like `bevy_ecs`) & Columnar Engines (`polars` / Apache Arrow):** Built directly on Struct-of-Arrays (SoA) columnar buffers so analytics and game updates saturate memory bandwidth and SIMD lanes.
+- **Flat index arenas (`Vec<TreeNode>`):** Representing B-trees, tries, and syntax ASTs in flat contiguous `Vec`s using `u32` indices instead of `Box<Node>` reduces pointer size in half (4B vs 8B!) and boosts cache hit rates dramatically.
+
+---
+
+## Exercises
+
+1. Rewrite an AoS struct `struct User { id: u64, active: bool, bio: [u8; 64] }` into hot/cold split `struct UserHot { id: u64, active: bool, cold: Box<UserCold> }` and print `size_of::<User>()` vs `size_of::<UserHot>()`.
+2. Benchmark scanning a flat `Vec<u64>` vs traversing a chain of indices scattered randomly across memory in `--release` to feel hardware prefetcher speed firsthand!
+
+<KnowledgeCheck
+  question="Why does iterating over `Vec<Item>` typically run dramatically faster than iterating over `Vec<Box<Item>>` or `LinkedList<Item>`?"
+  options={[
+    "`Box<Item>` disables LLVM release optimizations",
+    "Elements of `Vec<Item>` sit contiguously in adjacent RAM inside 64-byte CPU cache lines so the hardware prefetcher streams ahead cleanly, whereas `Box<Item>` and `LinkedList` chase scattered heap pointers causing cache misses",
+    "`Vec<Item>` lives entirely on the stack",
+    "`LinkedList` locks a global mutex on every `.next()`"
+  ]}
+  answer={1}
+  explanation="Each element in `Vec<Item>` lies physically next to its neighbors, giving optimal spatial locality inside CPU L1/L2 cache lines. `Vec<Box<Item>>` forces the CPU to dereference scattered heap pointers (`cache misses` costing ~100ns each)."
+  conceptLink="/docs/systems-programming/ffi"
+  conceptLabel="Next: Foreign Function Interface (FFI)"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "CPUs fetch 64-byte cache lines; contiguous `Vec<T>` / `VecDeque<T>` vastly outperform pointer-chasing `LinkedList` or `Vec<Box<T>>`.",
+    "Use Struct-of-Arrays (SoA) or split hot/cold fields (`Box<Cold>`) so hot loops only stream active fields into L1 cache.",
+    "Pad per-thread mutable atomics with `#[repr(align(64))]` to eliminate multi-core false sharing.",
+    "Prefer `u32` indices into a flat `Vec` arena instead of recursive `Box`/`Rc` trees for graph/AST workloads."
+  ]}
+/>
+
+**Next:** [FFI & C Interop](/docs/systems-programming/ffi) · [Embedded Rust](/docs/systems-programming/embedded) · **Reference:** [Rust Performance Book: Data Structures](https://nnethercote.github.io/perf-book/type-sizes.html)

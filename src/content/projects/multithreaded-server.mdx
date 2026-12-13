@@ -1,15 +1,198 @@
-# Multithreaded Web Server
+# Project 4: Multithreaded Server With a Thread Pool
 
-Scale request handling across a fixed-size worker thread pool backed by `Arc<Mutex<mpsc::Receiver<Job>>>`.
+Remember the bottleneck from [Project 3](/docs/projects/http-server)? A single-threaded `TcpListener` loop freezes all clients behind one slow request. Naively calling `thread::spawn` on *every* incoming connection isn't safe either—a traffic flood or DoS attack spawning 100,000 OS threads crashes the server out of memory!
+
+The classic solution (from Chapter 20 of *The Rust Programming Language*) is a **bounded `ThreadPool`**: a fixed number of pre-spawned worker OS threads pulling jobs cleanly off a shared `mpsc` queue, plus **graceful RAII shutdown** when `ThreadPool` drops!
+
+## Architecture Overview
+
+How do N worker threads pull jobs from a **single-consumer (`mpsc::Receiver`)** channel safely?
+- Wrap the shared receiver inside **`Arc<Mutex<mpsc::Receiver<Job>>>`**!
+- Each worker loops continuously: acquire `Mutex` -> call `.recv()` (unlocking immediately before executing the job!) -> run `job()`.
+
+```text
+execute(FnOnce) -> tx.send(Box::new(job)) -> [Arc<Mutex<Receiver>>] -> Worker 0..N lock -> recv() -> drop lock -> run job!
+```
+
+<ConcurrencyDiagram kind="arc-mutex" />
+
+Prerequisites before continuing:
+- [HTTP Server](/docs/projects/http-server)
+- [`Arc<Mutex<T>>` Patterns](/docs/concurrency/mutex-arc)
+- [Message Passing (`mpsc`)](/docs/concurrency/message-passing)
+
+---
+
+## Step-by-Step Implementation
+
+### Building `ThreadPool` With Clean `Drop` Graceful Shutdown
+
+Watch carefully at two subtle details below:
+1. We drop the `MutexGuard` right after `.recv()` using `let message = receiver.lock().unwrap().recv();` (**with a semicolon `;`!**) so **multiple workers run jobs concurrently** instead of holding the mutex while running `job()`!
+2. Dropping `sender` (`Option<mpsc::Sender<Job>>` via `.take()`) causes every worker's `.recv()` to return `Err`, letting `ThreadPool::drop` cleanly `.join()` every worker thread!
 
 ```rust
+// Rust 2021
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread;
+
+type Job = Box<dyn FnOnce() + Send + 'static>;
+
+struct Worker {
+    id: usize,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl Worker {
+    fn new(id: usize, receiver: Arc<Mutex<mpsc::Receiver<Job>>>) -> Self {
+        let thread = thread::spawn(move || loop {
+            // CRITICAL: Guard MUST drop immediately at `;` BEFORE `job()` runs!
+            let message = receiver.lock().expect("pool mutex poisoned").recv();
+
+            match message {
+                Ok(job) => {
+                    println!("Worker {id} executing job.");
+                    job();
+                }
+                Err(_) => {
+                    // Sender dropped -> channel disconnected cleanly -> exit loop!
+                    println!("Worker {id} shutting down.");
+                    break;
+                }
+            }
+        });
+
+        Self {
+            id,
+            thread: Some(thread),
+        }
+    }
+}
+
+struct ThreadPool {
+    workers: Vec<Worker>,
+    sender: Option<mpsc::Sender<Job>>,
+}
+
+impl ThreadPool {
+    fn new(size: usize) -> Self {
+        assert!(size > 0, "ThreadPool size must be > 0");
+        let (sender, receiver) = mpsc::channel();
+        let receiver = Arc::new(Mutex::new(receiver));
+
+        let mut workers = Vec::with_capacity(size);
+        for id in 0..size {
+            workers.push(Worker::new(id, Arc::clone(&receiver)));
+        }
+
+        Self {
+            workers,
+            sender: Some(sender),
+        }
+    }
+
+    fn execute<F>(&self, f: F)
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        if let Some(sender) = &self.sender {
+            let job = Box::new(f);
+            sender.send(job).expect("worker pool still active");
+        }
+    }
+}
+
+impl Drop for ThreadPool {
+    fn drop(&mut self) {
+        // 1. Drop sender FIRST so waiting `.recv()` calls unblock with Err!
+        drop(self.sender.take());
+
+        // 2. Join every worker cleanly using `Option::take()` to move out JoinHandle!
+        for worker in &mut self.workers {
+            if let Some(handle) = worker.thread.take() {
+                handle.join().expect("worker panicked");
+            }
+        }
+    }
+}
+
 fn main() {
-    println!("Dispatch jobs across N worker threads; explore Tokio Mini-Redis in Projects!");
+    let pool = ThreadPool::new(3);
+    for req_id in 1..=5 {
+        pool.execute(move || {
+            println!("  -> handled request #{req_id}");
+        });
+    }
+    // `pool` drops cleanly at end of main, finishing all queued jobs before exiting!
 }
 ```
 
-### Expected Output
+### Expected Output (Worker & Request Order Is Scheduled Nondeterministically by OS)
 
 ```text
-Dispatch jobs across N worker threads; explore Tokio Mini-Redis in Projects!
+Worker 0 executing job.
+  -> handled request #1
+Worker 1 executing job.
+  -> handled request #2
+Worker 2 executing job.
+  -> handled request #3
+Worker 0 executing job.
+  -> handled request #4
+Worker 1 executing job.
+  -> handled request #5
+Worker 0 shutting down.
+Worker 1 shutting down.
+Worker 2 shutting down.
 ```
+
+---
+
+## Internal Working: Subtle Lock Lifetime & `Option::take()` Mechanics
+
+1. **Why `let message = receiver.lock().unwrap().recv();` Works Where `while let` Fails:**
+   As explained in [`Arc<Mutex<T>>`](/docs/concurrency/mutex-arc), a `let` statement drops unnamed temporaries (`MutexGuard`) at the `;` **before** the `match` runs! Had you written `while let Ok(job) = receiver.lock().unwrap().recv()`, the guard would stay locked **while `job()` runs**—reducing your entire 8-thread pool down to 1 worker at a time!
+2. **Why `Drop` Uses `Option<mpsc::Sender>` and `Option<JoinHandle>`:**
+   Inside `fn drop(&mut self)`, you only hold `&mut self` (not owned `self`). Calling `thread.join()` consumes `JoinHandle` by value! Wrapping fields in `Option<...>` lets `self.sender.take()` and `worker.thread.take()` move ownership out cleanly while leaving `None` behind.
+
+---
+
+## Common Mistakes
+
+1. **Using `while let Ok(job) = receiver.lock().unwrap().recv()`:** Silently holds the mutex across `job()` execution—zero parallelism!
+2. **Joining workers BEFORE dropping `sender` in `Drop`:** Calling `worker.thread.join()` while `self.sender` is still alive deadlocks forever because workers never receive channel closure (`Err`)!
+
+---
+
+## Exercises & Next Steps
+
+1. Wire `ThreadPool::new(4)` into [Project 3's HTTP Server](/docs/projects/http-server) so `for stream in listener.incoming().take(10)` dispatches each `handle_connection` onto the pool and shuts down gracefully after 10 requests!
+2. Switch `mpsc::channel` to `mpsc::sync_channel(64)` so an overload queue applies backpressure instead of buffering unbounded tasks.
+
+<KnowledgeCheck
+  question="In `ThreadPool::drop`, why MUST `drop(self.sender.take())` execute BEFORE looping `worker.thread.take().unwrap().join()`?"
+  options={[
+    "To free memory on the heap first",
+    "Because workers exit their `loop { ... recv() }` ONLY when the channel closes (`Err`); if `sender` stays alive while `Drop` calls `join()`, `join()` blocks forever waiting on workers that are blocked on `recv()`",
+    "Because `JoinHandle::join()` requires `&mut Sender`",
+    "Because `Option::take()` only works once per struct"
+  ]}
+  answer={1}
+  explanation="Dropping the `Sender` closes the channel and wakes every worker waiting on `.recv()` with `Err(RecvError)`, letting their loops `break` cleanly so `.join()` finishes without deadlocking!"
+  conceptLink="/docs/projects/kv-store"
+  conceptLabel="Next Project: Persistent Key-Value Store"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "A bounded `ThreadPool` avoids OS thread-exhaustion attacks while serving concurrent requests cleanly.",
+    "Always assign `receiver.lock().unwrap().recv()` to a `let` statement before running `job()` so the `MutexGuard` releases before work executes.",
+    "Use `Option::take()` inside `Drop` to drop `Sender` first, then `.join()` every `JoinHandle` cleanly for graceful shutdown.",
+    "For production async servers, look into Tokio's work-stealing scheduler and our Mini-Redis / Mini-LSM guided projects."
+  ]}
+/>
+
+**Next Project:** [Persistent Key-Value Store (WAL / LSM)](/docs/projects/kv-store) · **Reference:** [The Rust Book Ch. 20.2](https://doc.rust-lang.org/book/ch20-02-multithreaded.html)

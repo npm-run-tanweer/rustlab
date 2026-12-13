@@ -1,19 +1,132 @@
-# Stack and Heap Memory
+# Stack and Heap Memory Architecture
 
-Systems code inspects byte sizes and pointer layouts explicitly with `std::mem`.
+Systems programmers think continuously in **memory regions, pointer widths, and lifetime determinism**. Unlike garbage-collected runtimes that hide object headers, heap allocations, and write barriers behind uniform object references, Rust gives you **transparent, inspectable control** over where every byte lives.
+
+## Introduction: The Four Process Memory Segments
+
+When an operating system runs a compiled Rust binary, virtual memory divides cleanly into four primary segments:
+1. **Text / Code Segment (Read + Execute):** Machine instructions compiled from your functions.
+2. **Static / `.rodata` & `.data` Segment:** String literals (`"RustLab"`), constants, and `static` globals valid for `'static`.
+3. **Call Stack (Per Thread, LIFO):** Fast contiguous scratchpad storing local variables, arguments, and return addresses—automatically popped on return in ~1 CPU instruction.
+4. **Heap (Process-Wide Dynamic Pool):** Managed by Rust's allocator (`malloc` / `jemalloc` / `mimalloc`) for dynamically sized collections (`Vec`, `String`, `HashMap`), recursive types (`Box`), and cross-thread shared values (`Arc`).
+
+Prerequisites before continuing:
+- [Stack and Heap Basics](/docs/ownership/stack-heap)
+- [Slices](/docs/ownership/slices)
+
+---
+
+## Conceptual Explanation
+
+### Measuring Exact Byte Footprints With `std::mem`
+
+On a 64-bit target (`usize` = 8 bytes), every Rust value's inline size is known at compile time (`Sized`) and inspectable via `std::mem::size_of::<T>()` and `size_of_val(&x)`:
 
 ```rust
-use std::mem::{size_of, align_of};
+// Rust 2021
+use std::mem::{align_of, size_of};
 
 fn main() {
-    println!("String: size={} align={}", size_of::<String>(), align_of::<String>());
-    println!("&str:   size={} align={}", size_of::<&str>(), align_of::<&str>());
+    println!("i32:           size={:2}, align={}", size_of::<i32>(), align_of::<i32>());
+    println!("&i32:          size={:2}, align={}", size_of::<&i32>(), align_of::<&i32>());
+    println!("&str:          size={:2}, align={}", size_of::<&str>(), align_of::<&str>());
+    println!("String:        size={:2}, align={}", size_of::<String>(), align_of::<String>());
+    println!("Vec<u8>:       size={:2}, align={}", size_of::<Vec<u8>>(), align_of::<Vec<u8>>());
+    println!("Box<[u8]>:     size={:2}, align={}", size_of::<Box<[u8]>>(), align_of::<Box<[u8]>>());
+    println!("Option<&i32>:  size={:2}, align={}", size_of::<Option<&i32>>(), align_of::<Option<&i32>>());
+    println!("():            size={:2}, align={}", size_of::<()>(), align_of::<()>());
 }
 ```
 
-### Expected Output
+### Expected Output (64-bit Targets)
 
 ```text
-String: size=24 align=8
-&str:   size=16 align=8
+i32:           size= 4, align=4
+&i32:          size= 8, align=8
+&str:          size=16, align=8
+String:        size=24, align=8
+Vec<u8>:       size=24, align=8
+Box<[u8]>:     size=16, align=8
+Option<&i32>:  size= 8, align=8
+():            size= 0, align=1
 ```
+
+Notice what those numbers reveal:
+- `&i32` is a **thin pointer** (8B address).
+- `&str` and `Box<[u8]>` are **fat pointers** (`ptr + len`, 16B).
+- `String` and `Vec<u8>` add `capacity` (`ptr + len + cap`, 24B inline on stack + heap buffer separately).
+- `()` (unit type) is a **Zero-Sized Type (ZST)** taking **0 bytes** in memory!
+
+---
+
+## Internal Working: Stack Frame Layout & Zero-Sized Types
+
+1. **Stack Pointer Bump:**
+   Entering `fn foo()` adjusts the CPU stack pointer register (`RSP`/`SP`) once for all non-dynamic locals together; exiting adjusts `SP` back after running `Drop` glue. Zero free-list bookkeeping!
+2. **Zero-Sized Types (`()`, `struct Marker;`, `HashMap<Key, ()>`):**
+   ZSTs compile down to zero runtime memory reads/writes. That's why `HashSet<K>` simply wraps `HashMap<K, ()>`—storing zero bytes per value slot while sharing 100% of `HashMap`'s implementation!
+3. **Stack Overflow Guard Pages:**
+   Each OS thread stack is bounded (typically 1–8 MB). Never allocate massive arrays like `[0_u8; 10_000_000]` directly on the stack (`vec![0_u8; 10_000_000]` safely allocates on the heap while leaving just 24 bytes on the stack!).
+
+---
+
+## Visual Explanation: Stack Metadata vs Heap Buffers
+
+Inspect how stack frames hold fixed headers (`String`, `Vec`, `&str`) while variable buffers live dynamically on the heap:
+
+<StackHeapDiagram preset="string-basic" />
+
+---
+
+## Common Mistakes
+
+### 1. Stack-Allocating Giant Fixed Arrays (`[u8; 4_000_000]`)
+
+Even inside a single function call, pushing multi-megabyte stack arrays overflows thread stacks immediately (`SIGSEGV` / stack overflow panic), especially on Windows (1 MB default stack) or spawned threads (2 MB)! Allocate large buffers via `vec![0; N]` or `Box::new(...)`.
+
+### 2. Confusing Stack Header Size (`size_of::<Vec<u8>>() == 24`) With Heap Payload Length
+
+`size_of_val(&my_vec)` always prints `24` (stack header size!), regardless of whether `my_vec` holds 0 elements or 10 million bytes on the heap!
+
+---
+
+## Practical Applications
+
+- **Choosing `Box<[T]>` over `Vec<T>`:** In read-only AST nodes or million-entry lookup tables where lengths never change again, `.into_boxed_slice()` shrinks every inline header from 24 bytes down to 16 bytes (33% header reduction!) and trims unused spare heap capacity (`shrink_to_fit`).
+- **Static size assertions (`const _: () = assert!(size_of::<Header>() == 16);`):** Mission-critical parsers and network protocols assert struct byte sizes at **compile time** so accidental edits fail CI immediately!
+
+---
+
+## Exercises
+
+1. Write a compile-time `const` assertion verifying `size_of::<Option<String>>() == 24` and `size_of::<Result<(), ()>>() == 1` (Wait—check `size_of::<Result<(), ()>>()`—why is it `1` instead of `0`? Because it needs 1 bit to distinguish `Ok` vs `Err`!).
+2. Measure `size_of::<&dyn std::fmt::Debug>()` (16B fat pointer) vs `size_of::<&i32>()` (8B thin pointer).
+
+<KnowledgeCheck
+  question="Why does `std::mem::size_of_val(&my_string)` return `24` bytes on 64-bit platforms even when `my_string` holds a 10,000-character essay?"
+  options={[
+    "Because `String` truncates essays past 24 bytes",
+    "Because `size_of_val` measures only the inline stack representation `(ptr, len, capacity)` of `String`, not the separate heap allocation pointed to by `ptr`",
+    "Because Rust stores Strings in 24-byte compressed chunks",
+    "Because `size_of_val` ignores UTF-8 multi-byte characters"
+  ]}
+  answer={1}
+  explanation="`size_of::<String>()` and `size_of_val(&s)` report the inline size of the `String` header itself (`ptr` + `len` + `capacity` = 3 × 8 = 24 bytes). The 10,000 UTF-8 bytes live separately on the heap."
+  conceptLink="/docs/systems-programming/allocation"
+  conceptLabel="Next: Memory Allocation & Custom Allocators"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "Program memory splits across Code, Static/ROData, per-thread LIFO Stack, and dynamic Heap.",
+    "`std::mem::size_of` reports inline byte size (24B for `String`/`Vec`, 16B for `&str`/`Box<[T]>`, 8B for thin refs, 0B for `()`).",
+    "Never put multi-megabyte arrays `[u8; N]` directly on the stack—use `vec!` or `Box`.",
+    "Use `const { assert!(size_of::<T>() == ...) }` to catch accidental struct size regressions at compile time."
+  ]}
+/>
+
+**Next:** [Memory Allocation](/docs/systems-programming/allocation) · [Memory Alignment](/docs/systems-programming/alignment) · **Reference:** [std::mem Docs](https://doc.rust-lang.org/std/mem/index.html)

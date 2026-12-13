@@ -1,21 +1,137 @@
-# Memory Alignment
+# Memory Alignment and Padding
 
-CPUs read aligned words efficiently. Types align to powers of two (`align_of::<T>()`), and structs insert padding between mismatched fields.
+CPUs do not fetch individual arbitrary bytes efficiently from RAM—memory buses and L1 cache lines fetch aligned words (`4` bytes, `8` bytes, `64`-byte cache lines). Reading an 8-byte `u64` sitting at address `0x1003` (not divisible by 8!) can split across two cache lines on x86—or trigger a **hardware fault crash (`SIGBUS`) on ARM/RISC-V**!
+
+Because reading an unaligned Rust reference `&T` is Undefined Behavior, Rust guarantees **every safe value and reference is always properly aligned**.
+
+## Introduction: Size, Alignment, and Stride
+
+Every type `T` in Rust has two compile-time layout properties:
+1. **`size_of::<T>()`:** Total byte span occupied by `T` (including trailing padding).
+2. **`align_of::<T>()`:** Always a **power of two** (`1, 2, 4, 8, ...`). Every valid address of `T` in memory is divisible by `align_of::<T>()`, **and `size_of::<T>()` is always a multiple of `align_of::<T>()`** (so elements in an array `[T; N]` remain aligned back-to-back!).
+
+Prerequisites before continuing:
+- [Stack and Heap Memory Architecture](/docs/systems-programming/memory)
+- [Structs](/docs/data-structures/structs)
+
+---
+
+## Conceptual Explanation
+
+### Watching Padding Disappear Under `repr(Rust)` vs `#[repr(C)]`
+
+Look closely at two identical structs carrying the exact same three fields (`u8`, `u64`, `u8`)—one using C field-order layout (`#[repr(C)]`) and one using Rust's optimizing default (`repr(Rust)`):
 
 ```rust
-struct Padded { a: u8, b: u64, c: u8 }
+// Rust 2021
+use std::mem::{align_of, size_of};
+
+#[repr(C)]
+struct PaddedC {
+    a: u8,  // offset 0 (1 byte) + 7 padding bytes!
+    b: u64, // offset 8 (must be 8-byte aligned!)
+    c: u8,  // offset 16 (1 byte) + 7 TRAILING padding bytes so size is multiple of 8!
+}
+
+// Default `repr(Rust)` lets rustc reorder fields automatically:
+// b: u64 (offset 0..8), a: u8 (offset 8), c: u8 (offset 9) + 6 trailing bytes = 16 bytes!
+struct CompactRust {
+    a: u8,
+    b: u64,
+    c: u8,
+}
 
 fn main() {
-    println!("size = {}, align = {}", std::mem::size_of::<Padded>(), std::mem::align_of::<Padded>());
+    println!("PaddedC     -> size={}, align={}", size_of::<PaddedC>(), align_of::<PaddedC>());
+    println!("CompactRust -> size={}, align={}", size_of::<CompactRust>(), align_of::<CompactRust>());
 }
 ```
 
 ### Expected Output
 
 ```text
-size = 16, align = 8
+PaddedC     -> size=24, align=8
+CompactRust -> size=16, align=8
 ```
 
-## Key Takeaways
+Look at what happened: **`PaddedC` wasted 14 out of 24 bytes (58%!) as dead padding**, whereas `rustc` automatically shrunk `CompactRust` down to **16 bytes** just by placing the two `u8`s side by side!
 
-- By default, `rustc` reorders fields (`repr(Rust)`) to minimize wasted padding.
+---
+
+## Internal Working: Alignment Guarantees, Packed Structs, and `align(N)`
+
+1. **Why Trailing Padding Exists:**
+   Even if `CompactRust`'s fields only add up to `8 + 1 + 1 = 10` bytes, its largest field alignment is `8`, so `size_of::<CompactRust>()` rounds up to `16`. Why? Because in `[CompactRust; 2]`, element `[1]` immediately follows element `[0]`: if `[0]` were 10 bytes, `[1].b` (`u64`) would start at misaligned address `10`!
+2. **Custom Higher Alignment (`#[repr(align(64))]`):**
+   Want a counter struct aligned onto its own separate 64-byte CPU cache line to eliminate **false sharing** between CPU cores? Annotate `#[repr(align(64))] struct AlignedCounter(AtomicU64);`!
+3. **Packed Structs Danger (`#[repr(packed)]`):**
+   `#[repr(packed)]` removes all internal padding (useful only when parsing malformed unaligned legacy binary headers)—**HOWEVER**, taking a normal `&self.field` reference to an unaligned field inside a packed struct is **disallowed / unsafe (`E0793`)**, because `&u64` promises 8-byte alignment! Always copy packed fields out with `ptr::read_unaligned` or `{ s.field }` value copies.
+
+---
+
+## Visual Explanation: Field Reordering & Padding Bytes
+
+Compare `#[repr(C)]` alignment padding (24B) against `repr(Rust)` field packing (16B) and `#[repr(align(64))]` cache alignment:
+
+<DataStructureDiagram kind="alignment" />
+
+---
+
+## Common Mistakes
+
+### 1. Taking a Reference to a `#[repr(packed)]` Field (`E0793`)
+
+```rust
+#[repr(packed)]
+struct Packed { flag: u8, num: u32 }
+let p = Packed { flag: 1, num: 42 };
+// println!("{}", &p.num); // ERROR E0793: reference to packed field is unaligned!
+let copied = p.num; // OK! Copies unaligned bytes cleanly by value!
+```
+
+### 2. Casting Raw Byte Slices (`*const u8` -> `*const u64`) Without Checking Alignment
+
+Even if `&buf[1..9]` has length 8, address `buf.as_ptr().add(1)` is **NOT 8-byte aligned**! Dereferencing `*(ptr as *const u64)` is **Undefined Behavior**! Use safe **`u64::from_le_bytes(chunk.try_into()?)`** or `slice::align_to` instead—LLVM compiles `from_le_bytes` into optimal aligned/unaligned instructions cleanly without UB!
+
+---
+
+## Practical Applications
+
+- **Eliminating False Sharing Across Threads:** Wrapping per-thread atomic counters in `#[repr(align(64))]` ensures Core 0 and Core 1 never bounce the same 64-byte L1 cache line across CPU sockets!
+- **Network / disk zero-copy wire formats:** Understanding alignment prevents silent padding bugs when serializing structs over raw sockets or shared memory.
+
+---
+
+## Exercises
+
+1. Write a struct with fields `(bool, u64, u16, u8)` under `#[repr(C)]` vs `repr(Rust)` and compare `size_of` (`24` vs `16`). Reorder the `#[repr(C)]` fields manually (`u64, u16, u8, bool`) to achieve `16` bytes while keeping C-ABI layout!
+2. Parse a `u32` safely from offset `1` of `[0x00, 0x01, 0x02, 0x03, 0x04]` using `u32::from_be_bytes` instead of unsafe pointer casts.
+
+<KnowledgeCheck
+  question="Why does `#[repr(C)] struct Example { a: u64, b: u8 }` have `size_of::<Example>() == 16` instead of `9` bytes?"
+  options={[
+    "`u8` actually takes 8 bytes inside structs",
+    "`Example` must have an alignment of 8 (from `u64`), and struct sizes are always padded up to a multiple of their alignment so consecutive elements in `[Example; N]` stay aligned",
+    "Rust inserts an 8-byte tag into every struct",
+    "`#[repr(C)]` doubles all struct sizes for safety"
+  ]}
+  answer={1}
+  explanation="Because `align_of::<Example>() == 8`, trailing padding rounds `size_of` from `9` up to `16` bytes so every element in an array `[Example; N]` starts at an 8-byte-aligned address."
+  conceptLink="/docs/systems-programming/struct-layout"
+  conceptLabel="Next: Struct Layout & repr Attributes"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "Alignment is always a power of two; `size_of::<T>()` is always a multiple of `align_of::<T>()`.",
+    "Default `repr(Rust)` reorders fields freely to minimize internal padding waste.",
+    "Never cast `&[u8]` byte pointers directly to `*const u32`/`*const u64`; use `u32::from_le_bytes` or `ptr::read_unaligned`.",
+    "Use `#[repr(align(64))]` to isolate cross-thread atomics onto dedicated CPU cache lines (avoiding false sharing)."
+  ]}
+/>
+
+**Next:** [Struct Layout](/docs/systems-programming/struct-layout) · [Enum Layout](/docs/systems-programming/enum-layout) · **Reference:** [The Rust Reference: Type Layout](https://doc.rust-lang.org/reference/type-layout.html)

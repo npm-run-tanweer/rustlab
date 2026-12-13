@@ -1,7 +1,96 @@
-# Standard Library
+# Standard Library Reference (`core`, `alloc`, `std`)
 
-The Rust Standard Library (`std`) provides core primitives (`Option`, `Result`, `Vec`, `String`, `HashMap`), I/O, networking, and synchronization.
+Rust intentionally keeps its standard library lean and rock-solid—focusing on foundational data types, memory primitives, OS abstractions, and concurrency—while letting specialized fast-evolving crates (HTTP, JSON, regex, async executors) flourish in Cargo.
 
-- **`core`**: Platform-agnostic primitives available in `#![no_std]`.
-- **`alloc`**: Heap-allocated types (`Box`, `Vec`, `String`, `Arc`).
-- **`std`**: Full OS abstractions (filesystem, TCP/UDP, threads, env).
+## Layer Architecture: `core` -> `alloc` -> `std`
+
+```text
++-------------------------------------------------------------------+
+|  std  (OS I/O: fs, net, thread, env, process, sync::Mutex, HashMap)|
++-------------------------------------------------------------------+
+|  alloc  (Heap Allocator: Box, Vec, String, Rc, Arc, BTreeMap)     |
++-------------------------------------------------------------------+
+|  core  (Zero-OS / Zero-Heap: Option, Result, Iterator, Slice, Pin)|
++-------------------------------------------------------------------+
+```
+
+Understanding these three tiers immediately tells you why **`core` works on microcontrollers**, **`alloc` works with a custom allocator**, and **`std` powers desktop/cloud programs**.
+
+---
+
+## Essential Modules Quick Map
+
+| Module | Key Types & Functions | See Full Guide |
+|---|---|---|
+| `std::option` & `std::result` | `Option<T>`, `Result<T, E>` (in prelude!) | [`Option<T>`](/docs/data-structures/option), [`Result<T, E>`](/docs/error-handling/result) |
+| `std::collections` | `Vec<T>`, `VecDeque<T>`, `HashMap<K, V>`, `BTreeMap<K, V>`, `HashSet<T>` | [Vectors](/docs/data-structures/vectors), [Hash Maps](/docs/data-structures/hash-maps) |
+| `std::string` & `std::str` | `String`, `&str`, `.chars()`, `.lines()`, `.split_once()` | [Strings](/docs/data-structures/strings) |
+| `std::rc` & `std::sync` | `Rc`, `Weak`, `Arc`, `Mutex`, `RwLock`, `mpsc`, `OnceLock` | [`Rc<T>`](/docs/advanced-rust/rc), [`Arc<T>`](/docs/advanced-rust/arc), [`Mutex<T>`](/docs/advanced-rust/mutex) |
+| `std::sync::atomic` | `AtomicBool`, `AtomicUsize`, `AtomicU64`, `Ordering` | [Atomics](/docs/concurrency/atomics) |
+| `std::cell` | `Cell<T>`, `RefCell<T>`, `OnceCell<T>`, `UnsafeCell<T>` | [`RefCell<T>`](/docs/advanced-rust/refcell) |
+| `std::mem` & `std::ptr` | `size_of`, `align_of`, `offset_of!`, `replace`, `swap`, `take`, `drop` | [Memory Architecture](/docs/systems-programming/memory) |
+| `std::io` | `Read`, `Write`, `BufRead`, `BufReader`, `BufWriter`, `Cursor` | [CLI App Project](/docs/projects/cli-app) |
+| `std::fs` & `std::path` | `File`, `OpenOptions`, `Path`, `PathBuf` (OS-agnostic paths!) | [Toolchain](/docs/reference/toolchain) |
+| `std::thread` & `std::time` | `thread::spawn`, `thread::scope`, `Instant`, `Duration` | [OS Threads](/docs/concurrency/threads) |
+
+---
+
+## Prelude Items (Automatically in Scope Everywhere!)
+
+You never need `use std::...` for prelude items—in **Edition 2021 / 2024**, the prelude includes:
+- Types: `Copy`, `Send`, `Sized`, `Sync`, `Unpin`, `Drop`, `Fn`, `FnMut`, `FnOnce`, `Box`, `ToOwned`, `String`, `Vec`, `Option::{self, Some, None}`, `Result::{self, Ok, Err}`
+- Conversion/Cloning traits: `Clone`, `PartialEq`, `Eq`, `PartialOrd`, `Ord`, `Default`, `From`, `Into`, `TryFrom`, `TryInto`, `FromIterator`
+- Function macros: `println!`, `eprintln!`, `format!`, `vec!`, `dbg!`, `assert!`, `assert_eq!`, `panic!`, `matches!`, `todo!`
+
+*(Note: `TryFrom` and `TryInto` were added to the prelude in **Rust 2021**; Edition 2024 additionally adds `Future` and `IntoFuture`!)*
+
+---
+
+## Handy `std::mem` Power Utilities
+
+```rust
+// Rust 2021
+use std::mem;
+
+fn main() {
+    let mut name = String::from("Ferris");
+    // `mem::take(&mut x)` swaps out `x` leaving `Default::default()` (empty String) behind!
+    let taken = mem::take(&mut name);
+    println!("taken='{taken}', leftover='{name}'");
+
+    // `mem::replace(&mut x, new_val)` swaps in a replacement without requiring `Default`:
+    let prev = mem::replace(&mut name, String::from("Rustacean"));
+    println!("prev='{prev}', current='{name}'");
+}
+```
+
+### Expected Output
+
+```text
+taken='Ferris', leftover=''
+prev='', current='Rustacean'
+```
+
+<KnowledgeCheck
+  question="Why are `std::mem::take(&mut field)` and `std::mem::replace(&mut field, new_val)` useful inside `&mut self` or `Drop::drop(&mut self)` implementations?"
+  options={[
+    "Because they allocate a clone on the heap first",
+    "Because Rust forbids moving a non-Copy field directly out of `&mut self` (leaving uninitialized memory); `take`/`replace` atomically move the old value out while inserting a valid default or replacement value",
+    "Because they bypass `Drop` destructors",
+    "Because they make structs `Copy`"
+  ]}
+  answer={1}
+  explanation="You cannot leave a hole inside a struct accessed through `&mut self`. `mem::take` and `mem::replace` swap a valid value (`Default::default()` or a replacement) in at the exact moment the old value moves out."
+  conceptLink="/docs/reference/language"
+  conceptLabel="Next: Language Quick Reference"
+/>
+
+<KeyTakeaways
+  items={[
+    "`std` builds on top of OS-free `core` and heap-only `alloc`.",
+    "The prelude keeps `Option`, `Result`, `Vec`, `String`, `TryFrom`, and core macros always in scope.",
+    "Use `std::mem::take` and `std::mem::replace` to move owned fields out of `&mut` references safely."
+  ]}
+/>
+
+**Reference:** [docs.rs / Rust Standard Library Docs](https://doc.rust-lang.org/std/)

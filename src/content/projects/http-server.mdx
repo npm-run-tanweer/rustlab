@@ -1,14 +1,118 @@
-# HTTP Server
+# Project 3: HTTP/1.1 Server From Scratch
 
-Parse incoming TCP streams and respond with valid HTTP/1.1 headers using `std::net::TcpListener`.
+Web frameworks like Axum and Actix handle routing, keep-alive framing, and headers effortlessly—but building a minimal **HTTP/1.1 server directly over raw `std::net::TcpListener`** strips away every layer of magic so you see exactly how TCP byte streams turn into HTTP responses.
+
+## Architecture Overview
+
+An HTTP/1.1 server reads raw text lines off a TCP byte stream (`BufReader<&TcpStream>`), parses the request line (`METHOD PATH VERSION`), routes by method/path, and writes RFC-formatted headers (`\r\n\r\n` separator) + body bytes back onto the socket:
+
+```text
+TcpListener::bind -> accept() -> TcpStream -> parse_request_line() -> route() -> write HTTP/1.1 response
+```
+
+<ControlFlowDiagram kind="match" />
+
+Prerequisites before continuing:
+- [File Parser](/docs/projects/file-parser)
+- [Result & Error Propagation](/docs/error-handling/propagating)
+
+---
+
+## Step-by-Step Implementation
+
+### Request Parsing + Response Framing (Testable With Mock `Cursor` Streams!)
+
+HTTP/1.1 messages use `\r\n` (CRLF) line endings and require `Content-Length` so clients know where one body ends:
 
 ```rust
-fn format_response(body: &str) -> String {
-    format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len())
+// Rust 2021 — full HTTP parser/router runnable directly + ready for TcpListener!
+use std::io::{self, BufRead, BufReader, Cursor, Read, Write};
+
+#[derive(Debug, PartialEq)]
+struct HttpRequest {
+    method: String,
+    path: String,
 }
 
-fn main() {
-    println!("{}", format_response("Hello from Rust!"));
+fn parse_request<R: Read>(stream: R) -> io::Result<HttpRequest> {
+    let mut reader = BufReader::new(stream);
+    let mut request_line = String::new();
+    reader.read_line(&mut request_line)?;
+
+    let parts: Vec<&str> = request_line.split_whitespace().collect();
+    if parts.len() < 2 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "malformed HTTP request line",
+        ));
+    }
+
+    // Drain remaining headers until blank line (`\r\n` or `\n`)
+    loop {
+        let mut header_line = String::new();
+        let bytes = reader.read_line(&mut header_line)?;
+        if bytes == 0 || header_line.trim().is_empty() {
+            break;
+        }
+    }
+
+    Ok(HttpRequest {
+        method: parts[0].to_string(),
+        path: parts[1].to_string(),
+    })
+}
+
+fn handle_connection<S: Read + Write>(mut stream: S) -> io::Result<()> {
+    let req = parse_request(&mut stream)?;
+
+    let (status, content_type, body) = match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/") => ("200 OK", "text/plain; charset=utf-8", "Welcome to RustLab HTTP!"),
+        ("GET", "/health") => ("200 OK", "application/json", r#"{"status":"ok"}"#),
+        _ => ("404 Not Found", "text/plain; charset=utf-8", "404 Not Found"),
+    };
+
+    let response = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(response.as_bytes())?;
+    stream.flush()
+}
+
+// Local TcpListener entry loop (for running locally outside sandbox):
+// fn serve() -> io::Result<()> {
+//     let listener = std::net::TcpListener::bind("127.0.0.1:7878")?;
+//     for stream in listener.incoming() {
+//         let _ = handle_connection(stream?);
+//     }
+//     Ok(())
+// }
+
+fn main() -> io::Result<()> {
+    // Simulate a socket buffer cleanly via in-memory Read+Write Cursor!
+    struct MockSocket {
+        incoming: Cursor<&'static [u8]>,
+        outgoing: Vec<u8>,
+    }
+    impl Read for MockSocket {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.incoming.read(buf)
+        }
+    }
+    impl Write for MockSocket {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.outgoing.write(buf)
+        }
+        fn flush(&mut self) -> io::Result<()> { Ok(()) }
+    }
+
+    let mut sock = MockSocket {
+        incoming: Cursor::new(b"GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n"),
+        outgoing: Vec::new(),
+    };
+    handle_connection(&mut sock)?;
+    println!("{}", String::from_utf8_lossy(&sock.outgoing));
+    Ok(())
 }
 ```
 
@@ -16,7 +120,63 @@ fn main() {
 
 ```text
 HTTP/1.1 200 OK
-Content-Length: 16
+Content-Type: application/json
+Content-Length: 15
+Connection: close
 
-Hello from Rust!
+{"status":"ok"}
 ```
+
+---
+
+## Internal Working: Stream Abstraction & Single-Threaded Bottleneck
+
+1. **Why `handle_connection<S: Read + Write>` Accepts `&TcpStream` AND `MockSocket`:**
+   Because `&TcpStream` implements `Read + Write`, passing `stream` in real `TcpListener::incoming()` works identically while automated tests verify HTTP responses without opening real OS TCP ports!
+2. **Why `Connection: close` Matters Here:**
+   HTTP/1.1 defaults to `keep-alive` (reusing one TCP socket for multiple requests). Setting `Connection: close` cleanly tells browsers/curl the server will close the socket right after this single response!
+3. **Why a Single-Threaded Loop Fails Under Slow Requests:**
+   If one client connects to `/sleep` taking 5 seconds (or sends headers slowly byte-by-byte), `listener.incoming()` sits blocked in `handle_connection`, leaving every other visitor waiting! That motivates our very next project: a **Thread Pool**!
+
+---
+
+## Common Mistakes
+
+1. **Using `body.chars().count()` instead of `body.len()` in `Content-Length`:** HTTP `Content-Length` measures **raw bytes** (`body.len()`), NOT Unicode character counts! Using `.chars().count()` on emojis truncates responses silently.
+2. **Forgetting `\r\n\r\n` double CRLF between headers and body:** Clients keep hanging waiting for the header block to finish!
+
+---
+
+## Exercises & Next Steps
+
+1. Run `serve()` locally on `127.0.0.1:7878` and probe `curl -i http://127.0.0.1:7878/health`.
+2. Extend `HttpRequest` to collect all incoming headers into a `HashMap<String, String>` (lowercasing header names since HTTP headers are case-insensitive!).
+
+<KnowledgeCheck
+  question="In an HTTP/1.1 response header, why must `Content-Length` use `body.len()` rather than `body.chars().count()`?"
+  options={[
+    "Because `body.len()` runs in O(n) while `.chars().count()` runs in O(1)",
+    "Because HTTP `Content-Length` specifies the exact octet (byte) length of the body payload, which equals `str::len()` in UTF-8 Rust rather than Unicode scalar count",
+    "Because `.chars()` excludes spaces",
+    "Because Rust Strings are UTF-16"
+  ]}
+  answer={1}
+  explanation={"A 4-byte UTF-8 emoji (`\"🦀\"`) has `.chars().count() == 1` and `.len() == 4`. HTTP clients read `Content-Length` bytes off the wire—mismatched counts truncate payloads or hang keep-alive streams."}
+  conceptLink="/docs/projects/multithreaded-server"
+  conceptLabel="Next Project: Multithreaded Thread-Pool Server"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "HTTP/1.1 parses line-delimited TCP byte streams via `BufReader` and terminates headers with a blank line (`\\r\\n\\r\\n`).",
+    "Always compute `Content-Length` from byte length (`body.len()`).",
+    "Abstract sockets behind `Read + Write` so HTTP logic stays 100% unit-testable without real network binds.",
+    "Single-threaded `accept` loops stall all clients behind slow handlers—scale cleanly next with a bounded Thread Pool."
+  ]}
+/>
+
+**Next Project:** [Multithreaded Server (Thread Pool)](/docs/projects/multithreaded-server) · **Reference:** [The Rust Book Ch. 20](https://doc.rust-lang.org/book/ch20-00-final-project-a-web-server.html)

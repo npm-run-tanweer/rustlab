@@ -1,13 +1,159 @@
-# Features
+# Cargo Features
 
-Cargo features allow conditional compilation (`#[cfg(feature = "...")]`) so users pay only for capabilities they enable.
+Suppose you maintain a Rust serialization or database library. Some users run it on tiny `no_std` microcontrollers with zero heap allocation; others want `serde` integration, async Tokio streams, and TLS encryption.
+
+Forcing every user to download and compile OpenSSL and `serde` when they only need core parsing bloats compile times and breaks embedded builds. **Cargo Features** provide opt-in conditional compilation (`#[cfg(feature = "...")]`) so callers pay **only for what they enable**.
+
+## Introduction: Opt-In Capabilities and Optional Dependencies
+
+Features are named boolean toggles declared under `[features]` in `Cargo.toml`:
+- Users turn features on (`features = ["json", "tls"]`) or disable defaults (`default-features = false`).
+- Inside Rust code, `#[cfg(feature = "json")]` includes or excludes modules, structs, functions, and trait impls cleanly at compile time!
+
+Prerequisites before continuing:
+- [`Cargo.toml` and `Cargo.lock`](/docs/cargo/manifest)
+- [Dependencies and SemVer](/docs/cargo/dependencies)
+
+---
+
+## Conceptual Explanation
+
+### Declaring Features, `dep:`, and `#[cfg(feature = "...")]`
 
 ```toml
+# Cargo.toml
+[package]
+name = "metrics-kit"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+# Optional dependency: NOT compiled unless activated by a feature!
+serde_json = { version = "1.0", optional = true }
+tokio = { version = "1.0", features = ["time"], optional = true }
+
 [features]
-default = []
+# Features enabled when a caller writes `metrics-kit = "0.1"` without opting out
+default = ["std"]
+
+std = []
+# Modern `dep:` syntax prevents Cargo from implicitly exposing a feature named `serde_json`!
 json = ["dep:serde_json"]
+async-timers = ["dep:tokio", "tokio?/macros"]
 ```
 
-## Key Takeaways
+Inside `src/lib.rs`:
 
-- Features must always be **additive**—enabling a feature should never break other crates.
+```rust
+// Rust 2021
+#[cfg(feature = "json")]
+pub fn to_json_line(metric: &str, value: u64) -> String {
+    serde_json::json!({ "metric": metric, "value": value }).to_string()
+}
+
+pub fn format_plain(metric: &str, value: u64) -> String {
+    format!("{metric}={value}")
+}
+```
+
+### Testing All Feature Permutations Locally & in CI
+
+```bash
+cargo test --no-default-features        # Verify minimal build compiles cleanly!
+cargo test --features json              # Enable specific feature(s)
+cargo test --all-features               # Compile everything together
+```
+
+---
+
+## Internal Working: Feature Unification & The Additive Rule
+
+Why is the **golden rule of Cargo features** *"Features MUST always be additive"*?
+
+1. **Feature Unification (Union Semantics):**
+   Suppose Crate A depends on `serde = "1.0"` (without `"derive"`) and Crate B depends on `serde = { version = "1.0", features = ["derive"] }` inside the **same application**.
+   Cargo compiles **`serde` ONCE with the UNION** of all requested features (`derive` enabled for everyone!).
+2. **Why Mutually Exclusive Features Break Builds!**
+   Imagine a library mistakenly defined `features = ["runtime-tokio", "runtime-async-std"]` where enabling **both** triggered a `compile_error!` or shadowed the same function name! If Crate A uses `"runtime-tokio"` and Crate B uses `"runtime-async-std"`, Cargo **unifies them both ON**, immediately breaking the build for downstream users!
+   **Fix:** Either let users activate both backends cleanly via separate types/functions (`TokioClient`, `StdClient`), or design features purely additively (`+tls`, `+json`, `+std`).
+3. **`dep:pkg` Namespace Protection:**
+   Before Rust 1.60, marking `serde_json = { optional = true }` automatically created an implicit public feature named `serde_json`. Writing `"dep:serde_json"` inside `[features]` explicitly suppresses the raw implicit feature so callers only see your clean feature name (`json`)!
+
+---
+
+## Visual Explanation: Feature Unification Across Dependencies
+
+See how Cargo computes the union of requested features from multiple downstream crates into a single compiled crate:
+
+<CodeComparison
+  leftTitle="Broken Design: Mutually Exclusive Features"
+  leftStatus="error"
+  leftCode={`#[cfg(feature = "backend_a")]
+pub fn connect() { ... }
+
+#[cfg(feature = "backend_b")]
+pub fn connect() { ... } // Compiling with \`--all-features\` causes duplicate fn \`connect\`!`}
+  rightTitle="Additive Design: Separate APIs or Structs"
+  rightStatus="ok"
+  rightCode={`#[cfg(feature = "backend_a")]
+pub mod backend_a { pub fn connect() { ... } }
+
+#[cfg(feature = "backend_b")]
+pub mod backend_b { pub fn connect() { ... } } // Compiles cleanly under \`--all-features\`!`}
+  caption="Every feature combination—especially `--no-default-features` and `--all-features`—must compile without conflict."
+/>
+
+---
+
+## Common Mistakes
+
+### 1. Leaving `#[cfg(feature = "std")]` Broken Under `cargo check --no-default-features`
+
+If your crate puts `#![no_std]` only behind `#![cfg_attr(not(feature = "std"), no_std)]`, make sure CI runs `cargo check --no-default-features`—otherwise an unguarded `println!` or `String` breaks `no_std` users silently!
+
+### 2. Using `default = [...]` to Force Heavy Optional Features on Everyone
+
+Even libraries targeting `std` should keep `default` lean (`serde`, `reqwest`, `tokio` all default to minimal core features and let consumers opt into `"derive"`, `"json"`, `"full"`).
+
+---
+
+## Practical Applications
+
+- **`std` / `alloc` / `no_std` portability:** `serde = { version = "1", default-features = false, features = ["alloc"] }` runs smoothly on bare-metal ARM Cortex-M chips as well as cloud servers!
+- **Feature-gating slow/heavy integrations (`"metrics"`, `"tls"`, `"simd"`):** Keeps compile times snappy during everyday development (`tokio = { features = ["rt", "net"] }`).
+
+---
+
+## Exercises
+
+1. Add an optional `"pretty"` feature (`default = []`) to a toy crate using `#[cfg(feature = "pretty")]`, and verify both `cargo run` and `cargo run --features pretty` work cleanly with `cargo check --all-features`.
+2. Try `cargo install cargo-hack` (conceptually: `cargo hack check --each-feature`) and explain why checking each feature individually catches missing `#[cfg(...)]` gates!
+
+<KnowledgeCheck
+  question={"What happens when Dependency A enables `my_crate` with `features = [\"foo\"]` and Dependency B enables `my_crate` with `features = [\"bar\"]` in the same workspace?"}
+  options={[
+    "Cargo refuses to compile the workspace unless A and B pick the exact same feature list",
+    "Cargo compiles `my_crate` twice—once with `foo` and once with `bar`",
+    "Cargo unifies both feature sets and compiles `my_crate` once with BOTH `foo` and `bar` enabled—which is why features must always be additive",
+    "`foo` overrides `bar` alphabetically"
+  ]}
+  answer={2}
+  explanation="Cargo performs feature unification (taking the union of requested features across the dependency graph), compiling one shared crate. Non-additive/conflicting features would break compilation whenever two crates request different flags!"
+  conceptLink="/docs/cargo/profiles"
+  conceptLabel="Next: Build Profiles"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "Features gate optional dependencies (`dep:name`) and code sections (`#[cfg(feature = \"...\")]`) cleanly at compile time.",
+    "Always keep features additive—never design mutually exclusive features that fail when unified or under `--all-features`.",
+    "Test `--no-default-features`, individual `--features`, and `--all-features` in CI.",
+    "Avoid turning on unnecessary default features in libraries (keep `tokio` / `serde` imports minimal)."
+  ]}
+/>
+
+**Next:** [Build Profiles](/docs/cargo/profiles) · [Testing](/docs/cargo/testing) · **Reference:** [The Cargo Book: Features](https://doc.rust-lang.org/cargo/reference/features.html)

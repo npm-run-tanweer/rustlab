@@ -1,22 +1,145 @@
-# Struct Layout
+# Struct Layout (`#[repr(...)]`)
 
-Use `#[repr(C)]` when passing structs across C FFI boundaries so field order matches C ABI rules deterministically.
+Under Rust's default layout (`repr(Rust)`), the compiler makes **zero guarantees** about exact field ordering—intentionally reserving the freedom to reorder fields, pack padding holes, and share niches across versions to make your Rust code smaller and faster.
+
+Whenever your bytes cross a boundary outside Rust—**C/C++ libraries via FFI**, hardware registers, memory-mapped shared buffers, or binary protocols—you control layout explicitly via **`#[repr(...)]`** attributes.
+
+## Introduction: Default `repr(Rust)` vs Explicit Representations
+
+| Attribute | Layout Contract | Primary Use Case |
+|---|---|---|
+| *(Default)* `repr(Rust)` | Compiler may reorder fields & apply niche optimizations arbitrarily | Pure Rust structs (smallest & fastest!) |
+| `#[repr(C)]` | Keeps **exact declaration order** + standard C platform alignment/padding rules | C/C++ FFI structs, OS syscalls, GPU buffers |
+| `#[repr(transparent)]` | Same ABI & memory layout as its **single non-zero-sized field** | Zero-cost FFI newtypes (`struct Handle(*mut c_void);`) |
+| `#[repr(align(N))]` | Raises minimum alignment to power-of-two `N` bytes (combinable with `C`!) | Cache-line isolation (64B) or SIMD (16B/32B) |
+| `#[repr(packed)]` | Alignment = 1, removes all padding (risks unaligned field traps) | Legacy unaligned wire formats only |
+
+Prerequisites before continuing:
+- [Memory Alignment and Padding](/docs/systems-programming/alignment)
+- [Structs](/docs/data-structures/structs)
+
+---
+
+## Conceptual Explanation
+
+### Inspecting Byte Offsets With `std::mem::offset_of!` (Rust 1.77+)
+
+Starting in **Rust 1.77**, `std::mem::offset_of!` lets you inspect (and assert at compile time!) exact byte offsets of struct fields without any `unsafe` null-pointer tricks:
 
 ```rust
+// Rust 2021 (Rust 1.77+ for `offset_of!`)
+use std::mem::{offset_of, size_of};
+
 #[repr(C)]
 struct PacketHeader {
-    kind: u8,
+    version: u8,
     flags: u8,
     length: u16,
+    sequence: u32,
 }
 
+#[repr(transparent)]
+struct FileDescriptor(i32);
+
+// Compile-time ABI verification!
+const _: () = assert!(size_of::<PacketHeader>() == 8);
+const _: () = assert!(size_of::<FileDescriptor>() == size_of::<i32>());
+
 fn main() {
-    println!("PacketHeader size = {} bytes", std::mem::size_of::<PacketHeader>());
+    println!(
+        "PacketHeader offsets -> version={}, flags={}, length={}, sequence={}",
+        offset_of!(PacketHeader, version),
+        offset_of!(PacketHeader, flags),
+        offset_of!(PacketHeader, length),
+        offset_of!(PacketHeader, sequence),
+    );
+    println!("total C-ABI size = {}", size_of::<PacketHeader>());
 }
 ```
 
 ### Expected Output
 
 ```text
-PacketHeader size = 4 bytes
+PacketHeader offsets -> version=0, flags=1, length=2, sequence=4
+total C-ABI size = 8
 ```
+
+Notice how placing fields in **ascending or descending alignment order** (`1, 1, 2, 4`) yielded **zero wasted padding** (`8` bytes total) while keeping exact `#[repr(C)]` order!
+
+---
+
+## Internal Working: `#[repr(transparent)]` ABI Guarantees
+
+Why can't you pass a normal Rust tuple struct `struct Fd(i32);` cleanly into an `extern "C"` function expecting `int`?
+
+Because on some C ABIs (for instance x86-64 System V vs Windows x64), **passing a 1-field struct in registers behaves differently from passing a bare `i32`**—and `repr(Rust)` doesn't guarantee identical ABI calling convention!
+
+Annotating **`#[repr(transparent)]`** guarantees at compile time that:
+- `Fd` contains **one** non-zero-sized field (plus any number of zero-sized `PhantomData<T>` markers!).
+- `Fd` has the **exact same size, alignment, AND function-call ABI register rules** as `i32` itself!
+
+---
+
+## Visual Explanation: Field Offsets & Zero-Padding C Layout
+
+Inspect how `#[repr(C)]` aligns fields strictly in declaration order versus inline struct headers:
+
+<DataStructureDiagram kind="struct-layout" />
+
+---
+
+## Common Mistakes
+
+### 1. Assuming `#[repr(C)]` Makes Arbitrary Structs Safe to Cast From Raw Bytes (`transmute`)
+
+Even with `#[repr(C)]`, casting arbitrary network bytes directly into a struct via `mem::transmute` is **Undefined Behavior** if:
+- The struct has `bool` (bytes other than `0` or `1` are UB!), `char`, references, or `enum` tags!
+- The struct contains internal padding bytes (**padding bytes can be uninitialized!**).
+For safe zero-copy parsing of `#[repr(C)]` byte buffers, use audited crates like **`zerocopy`** (`FromBytes`, `IntoBytes`) or **`bytemuck`** (`Pod`)!
+
+### 2. Leaving `repr(Rust)` on an `extern "C"` Struct
+
+`rustc` emits the `improper_ctypes` lint warning whenever a non-`#[repr(C)]` struct appears in an `extern "C"` signature—always annotate FFI structs with `#[repr(C)]` or `#[repr(transparent)]`.
+
+---
+
+## Practical Applications
+
+- **Safe FFI Newtypes (`#[repr(transparent)]`):** Wrapping raw C `int` descriptors or `*mut c_void` handles inside strongly typed Rust newtypes (`struct SqliteDb(*mut c_void);`) gives zero runtime overhead and full type safety across C signatures.
+- **GPU uniform buffers (WGSL / Vulkan / Metal):** Writing `#[repr(C)] #[derive(bytemuck::Pod, bytemuck::Zeroable)] struct Uniforms { ... }` guarantees GPU shader alignment matches Rust structs byte-for-byte.
+
+---
+
+## Exercises
+
+1. Define `#[repr(C)] struct Vertex { pos: [f32; 3], pad: f32, uv: [f32; 2], _pad2: [f32; 2] }` matching 16-byte GPU alignment and verify offsets using `offset_of!`.
+2. Wrap `u32` in `#[repr(transparent)] struct UserId(u32)` plus `PhantomData<fn()>` and verify `size_of::<UserId>() == 4`.
+
+<KnowledgeCheck
+  question={"Why is `#[repr(transparent)]` preferred over `#[repr(C)]` when wrapping a single primitive or raw pointer (like `struct Handle(i32)`) for an `extern \"C\"` FFI boundary?"}
+  options={[
+    "Because `#[repr(C)]` cannot wrap `i32`",
+    "`#[repr(transparent)]` guarantees identical memory layout AND identical C ABI calling-convention (register passing) as the inner `i32`, whereas a `#[repr(C)]` 1-field struct can differ on some platforms",
+    "`#[repr(transparent)]` disables `Drop` on the struct",
+    "`#[repr(transparent)]` automatically aligns to 64 bytes"
+  ]}
+  answer={1}
+  explanation="On certain target ABIs, a `#[repr(C)]` struct containing one `i32` is passed differently from a bare `i32` (for example on stack vs register). `#[repr(transparent)]` guarantees full ABI transparency with its single non-ZST field."
+  conceptLink="/docs/systems-programming/enum-layout"
+  conceptLabel="Next: Enum Layout and Niche Optimization"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "Leave internal Rust structs as default `repr(Rust)` so `rustc` optimizes layout freely.",
+    "Use `#[repr(C)]` whenever crossing C FFI boundaries or needing deterministic field order (`std::mem::offset_of!`).",
+    "Use `#[repr(transparent)]` for zero-cost newtypes passed across FFI boundaries.",
+    "Never `transmute` raw network bytes into structs containing padding, `bool`, or enums—use `bytemuck` or `zerocopy`."
+  ]}
+/>
+
+**Next:** [Enum Layout](/docs/systems-programming/enum-layout) · [Zero-Cost Abstractions](/docs/systems-programming/zero-cost) · **Reference:** [The Rust Reference: Type Layout & `repr`](https://doc.rust-lang.org/reference/type-layout.html#representations)

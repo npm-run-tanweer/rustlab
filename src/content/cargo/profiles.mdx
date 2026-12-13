@@ -1,13 +1,133 @@
 # Build Profiles
 
-Cargo configures compilation settings via `[profile.dev]` (fast builds, debug info) and `[profile.release]` (full LLVM optimizations).
+New Rust developers are sometimes shocked when their pure-Rust parser or image filter runs slower than Python—only to realize they ran `cargo run` (the **unoptimized debug profile**) instead of **`cargo run --release`**!
+
+Cargo's **Build Profiles** let you tune compiler optimization levels, debug symbols, integer overflow checks, panic strategy, and Link-Time Optimization (LTO) per build workflow.
+
+## Introduction: Built-In Profiles (`dev`, `release`, `test`, `bench`)
+
+Cargo configures four standard built-in profiles automatically:
+
+| Profile | Trigger Command | `opt-level` | `debug` Symbols | Overflow Checks | Typical Role |
+|---|---|---|---|---|---|
+| **`dev`** | `cargo build` / `cargo run` | `0` (fast compile!) | `true` (line/var info) | `true` (panic on wrap) | Fast edit-compile-debug iteration |
+| **`release`** | `cargo build --release` | `3` (full LLVM opts!) | `false` | `false` (two's-complement wrap) | Production binaries & benchmarks |
+| **`test`** | `cargo test` | `0` | `true` | `true` | Fast test compilation |
+| **`bench`** | `cargo bench` | `3` | `false` | `false` | Accurate performance microbenchmarks |
+
+Prerequisites before continuing:
+- [Cargo Commands](/docs/cargo/commands)
+- [Workspaces](/docs/cargo/workspaces)
+
+---
+
+## Conceptual Explanation
+
+### Tuning Profiles in `Cargo.toml` (Faster Debug Deps + Tighter Releases)
+
+One of Rust's best compile-time & runtime secrets is **optimizing third-party dependencies even during `dev` builds** (`[profile.dev.package."*"]`):
 
 ```toml
+# Root Cargo.toml (works per-crate or at workspace root!)
+
+# 1. Keep YOUR crate compiling instantaneously (`opt-level = 0`),
+#    while compiling heavy math/image/game dependencies at `opt-level = 3`!
+[profile.dev]
+opt-level = 0
+
+[profile.dev.package."*"]
+opt-level = 3
+
+# 2. Maximum runtime performance & smaller stripped production binaries:
 [profile.release]
-lto = "thin"
-codegen-units = 1
+opt-level = 3
+lto = "thin"             # Cross-crate inlining & dead-code elimination via LLVM ThinLTO
+codegen-units = 1        # Better whole-crate optimization (slightly slower release link)
+strip = "symbols"        # Removes DWARF debug symbol tables -> drastically smaller executables!
+panic = "abort"          # Drops unwinding tables for tiny containers / embedded binaries
+
+# 3. Custom profile inheriting from `release` (great for debugging optimized builds!):
+[profile.profiling]
+inherits = "release"
+debug = true
+strip = "none"
 ```
 
-## Key Takeaways
+Use custom profiles anytime via `--profile`:
+```bash
+cargo build --profile profiling
+```
 
-- Always benchmark with `cargo run --release`, never debug builds.
+---
+
+## Internal Working: What Changes Between `opt-level = 0` and `3` (Plus LTO)
+
+1. **Zero-Cost Abstractions Need Optimizations Enabled:**
+   At `opt-level = 0` (`dev`), `rustc` skips inlining iterator adapters (`.filter().map()`), emits stack spills for every intermediate `Option`/`Result`, and inserts runtime overflow panics on `+` and `*`. At `opt-level = 3` (`release`), LLVM fuses iterators, unrolls loops, auto-vectorizes SIMD, and folds away abstraction wrappers!
+2. **Codegen Units (`codegen-units = 16` vs `1`):**
+   To compile fast in `dev`, Cargo splits your crate into 16 parallel LLVM chunks (`codegen-units = 16`). Setting `codegen-units = 1` + `lto = "thin"` (or `"fat"`) lets LLVM inline hot helper functions cleanly across module and crate boundaries!
+3. **Binary Size Profile (`opt-level = "z"` or `"s"`):**
+   For WebAssembly (`wasm32-unknown-unknown`) or embedded flash targets, setting `opt-level = "z"` + `lto = true` + `strip = true` shrinks binaries significantly over speed-focused `opt-level = 3`.
+
+---
+
+## Visual Explanation: Debug vs Release Codegen Pipeline
+
+See how profile flags control codegen units, LLVM passes, LTO merging, and symbol stripping inside `rustc`:
+
+<CompilationPipeline step="cargo-build" />
+
+---
+
+## Common Mistakes
+
+### 1. Benchmarking `cargo test` or Unoptimized `cargo run`
+
+Running microbenchmarks or timing loops without `--release` measures unoptimized stack spills rather than Rust's real performance!
+
+### 2. Leaving `[profile.*]` Overrides Inside Non-Root Workspace Member `Cargo.toml`s
+
+Cargo **ignores `[profile.*]` sections inside workspace sub-crates** with a warning—profiles must live in the **root workspace `Cargo.toml`**!
+
+---
+
+## Practical Applications
+
+- **Game engines & cryptography (`[profile.dev.package."*"]`):** Using `bevy`, `image`, `sha2`, or `nalgebra` in debug mode becomes interactive (60 FPS instead of 5 FPS!) while your own code still rebuilds in under 1 second!
+- **Flamegraph profiling (`profiling` profile):** Keeping `inherits = "release"` + `debug = true` lets `perf`, `cargo flamegraph`, or `samply` show exact function line numbers at realistic production optimization speed!
+
+---
+
+## Exercises
+
+1. Benchmark summing `0_u64..50_000_000` in a release build (`cargo run --release`) vs debug (`cargo run`) and observe LLVM constant-folding / loop optimization firsthand!
+2. Add a `[profile.profiling]` block inheriting from `release` with `debug = true` and verify `cargo build --profile profiling` outputs binaries to `target/profiling/`.
+
+<KnowledgeCheck
+  question={"What problem does adding `[profile.dev.package.\"*\"] opt-level = 3` in your workspace `Cargo.toml` solve?"}
+  options={[
+    "It disables overflow checks inside your own application code",
+    "It compiles third-party dependencies (compiled rarely) with full optimization while keeping your own crate unoptimized (`opt-level = 0`) for fast incremental edits",
+    "It strips all debug symbols during tests",
+    "It turns `cargo build` into `cargo check`"
+  ]}
+  answer={1}
+  explanation="Your external dependencies rarely change between edits, so compiling them once at `opt-level = 3` makes heavy loops (like image decoding or crypto) fast in debug runs without slowing down edits to your own crate!"
+  conceptLink="/docs/cargo/testing"
+  conceptLabel="Next: Testing in Rust"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "`dev` optimizes for fast compile iteration (`opt-level = 0`); `release` enables full LLVM optimization (`opt-level = 3`).",
+    "Tune `[profile.release]` with `lto = \"thin\"`, `strip = \"symbols\"`, and `codegen-units = 1` for smaller, faster production executables.",
+    "Use `[profile.dev.package.\"*\"] opt-level = 3` to make slow dependencies fast in debug mode.",
+    "Create custom profiles (`inherits = \"release\"`) for accurate flamegraph profiling (`debug = true`)."
+  ]}
+/>
+
+**Next:** [Testing](/docs/cargo/testing) · [Documentation](/docs/cargo/documentation) · **Reference:** [The Cargo Book: Profiles](https://doc.rust-lang.org/cargo/reference/profiles.html)

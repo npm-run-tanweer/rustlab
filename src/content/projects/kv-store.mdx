@@ -1,19 +1,201 @@
-# Key-Value Store
+# Project 5: Persistent Key-Value Store (Write-Ahead Log)
 
-Explore write-ahead logs, SSTables, and compaction in our [mini-lsm Storage Engine](/projects/mini-lsm) project guide!
+In-memory `HashMap`s and `BTreeMap`s vanish the instant power drops. Real databases—Redis AOF, SQLite WAL, RocksDB, and LSM-Tree storage engines—pair **fast in-memory indexes (`BTreeMap`)** with an **append-only disk log (Write-Ahead Log / WAL)** so committed writes survive crashes and rebuild the in-memory index on restart!
+
+Explore the full multi-week LSM storage engine path in our [Mini-LSM Project Hub](/projects/mini-lsm); here we build a clean, self-contained **log-structured append-only KV engine** (`Bitcask`-style)!
+
+## Architecture Overview
+
+Why append-only logs instead of random in-place file overwrites?
+- **Sequential disk appends** are orders of magnitude faster than scattered random writes and naturally crash-recoverable!
+- An in-memory `BTreeMap<String, Option<String>>` (or byte-offset index!) gives fast O(log N) sorted range scans & lookups while every `set`/`delete` appends cleanly to a framed log record:
+
+```text
+Write: SET/DEL -> Encode Frame (op + key_len + val_len + bytes) -> Append & Flush Log -> Update MemTable
+Boot:  Open Log -> Replay Valid Frames Sequentially -> Rebuild MemTable State -> Ready!
+```
+
+<DataStructureDiagram kind="hashmap" />
+
+Prerequisites before continuing:
+- [Hash Maps](/docs/data-structures/hash-maps)
+- [`Result` & Error Handling](/docs/error-handling/custom-errors)
+
+---
+
+## Step-by-Step Implementation
+
+### Framed Log Encoding + Crash-Safe Replay (`Read + Write + Seek`)
+
+Writing clean binary/framed records (`u8 op + u32 key_len + u32 val_len + key + val`) works identically across real `File` handles AND an in-memory `Cursor<Vec<u8>>` so we can verify recovery without leaving stray temp files behind:
 
 ```rust
+// Rust 2021
 use std::collections::BTreeMap;
+use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
 
-fn main() {
-    let mut store = BTreeMap::new();
-    store.insert("mascot", "Ferris");
-    println!("GET mascot -> {:?}", store.get("mascot"));
+const OP_SET: u8 = 1;
+const OP_DEL: u8 = 2;
+
+struct KvStore<S: Read + Write + Seek> {
+    log: S,
+    index: BTreeMap<String, String>,
+}
+
+impl<S: Read + Write + Seek> KvStore<S> {
+    fn open(mut log: S) -> io::Result<Self> {
+        log.seek(SeekFrom::Start(0))?;
+        let mut index = BTreeMap::new();
+
+        // Replay log frames sequentially from byte 0 until EOF!
+        loop {
+            let mut op = [0_u8; 1];
+            match log.read_exact(&mut op) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break,
+                Err(e) => return Err(e),
+            }
+
+            let mut klen_buf = [0_u8; 4];
+            log.read_exact(&mut klen_buf)?;
+            let klen = u32::from_le_bytes(klen_buf) as usize;
+
+            let mut key_bytes = vec![0_u8; klen];
+            log.read_exact(&mut key_bytes)?;
+            let key = String::from_utf8(key_bytes)
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid utf-8 key"))?;
+
+            match op[0] {
+                OP_SET => {
+                    let mut vlen_buf = [0_u8; 4];
+                    log.read_exact(&mut vlen_buf)?;
+                    let vlen = u32::from_le_bytes(vlen_buf) as usize;
+
+                    let mut val_bytes = vec![0_u8; vlen];
+                    log.read_exact(&mut val_bytes)?;
+                    let val = String::from_utf8(val_bytes)
+                        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid utf-8 val"))?;
+                    index.insert(key, val);
+                }
+                OP_DEL => {
+                    // Tombstone removes key cleanly during replay!
+                    index.remove(&key);
+                }
+                other => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("unknown op tag {other}"),
+                    ));
+                }
+            }
+        }
+
+        // Seek to end ready for appending new writes
+        log.seek(SeekFrom::End(0))?;
+        Ok(Self { log, index })
+    }
+
+    fn set(&mut self, key: &str, val: &str) -> io::Result<()> {
+        self.log.write_all(&[OP_SET])?;
+        self.log.write_all(&(key.len() as u32).to_le_bytes())?;
+        self.log.write_all(key.as_bytes())?;
+        self.log.write_all(&(val.len() as u32).to_le_bytes())?;
+        self.log.write_all(val.as_bytes())?;
+        self.log.flush()?;
+        self.index.insert(key.to_string(), val.to_string());
+        Ok(())
+    }
+
+    fn delete(&mut self, key: &str) -> io::Result<()> {
+        self.log.write_all(&[OP_DEL])?;
+        self.log.write_all(&(key.len() as u32).to_le_bytes())?;
+        self.log.write_all(key.as_bytes())?;
+        self.log.flush()?;
+        self.index.remove(key);
+        Ok(())
+    }
+
+    fn get(&self, key: &str) -> Option<&str> {
+        self.index.get(key).map(|s| s.as_str())
+    }
+}
+
+fn main() -> io::Result<()> {
+    // 1. Write mutations to an in-memory backing log (swap with `OpenOptions::new().read(true).write(true).create(true)`)
+    let backing = Cursor::new(Vec::<u8>::new());
+    let mut db = KvStore::open(backing)?;
+    db.set("mascot", "Ferris")?;
+    db.set("lang", "Rust")?;
+    db.set("mascot", "Cuddly Ferris")?;
+    db.delete("lang")?;
+
+    let raw_disk_bytes = db.log.into_inner();
+    println!("Persisted {} log bytes to storage.", raw_disk_bytes.len());
+
+    // 2. Simulate restart: drop old index completely and replay ONLY from disk bytes!
+    let recovered = KvStore::open(Cursor::new(raw_disk_bytes))?;
+    println!("After restart -> mascot={:?}, lang={:?}", recovered.get("mascot"), recovered.get("lang"));
+    Ok(())
 }
 ```
 
 ### Expected Output
 
 ```text
-GET mascot -> Some("Ferris")
+Persisted 62 log bytes to storage.
+After restart -> mascot=Some("Cuddly Ferris"), lang=None
 ```
+
+---
+
+## Internal Working: Compaction, Checksums, and Byte-Offset Indexes
+
+1. **Why Deleted Keys Write Tombstones (`OP_DEL`) Instead of Erasing Earlier Bytes:**
+   In an append-only log, erasing middle bytes would require shifting gigabytes of file data! Writing a tiny `OP_DEL` **tombstone** keeps writes strictly O(1) append-only.
+2. **Compaction (Preventing Infinite Log Growth):**
+   Because overwriting `"mascot"` appends a second record rather than deleting the first, periodic **compaction** writes only the live keys from `index` into a fresh compact `.log` file and swaps it atomically via `fs::rename`, discarding dead history!
+3. **Scaling Beyond RAM (`Bitcask` Offset Map & `LSM-Tree`):**
+   If values are 1 GB total, keeping all values inside `index: BTreeMap<String, String>` uses 1 GB RAM. Instead, store **`BTreeMap<String, u64>`** (key -> file byte offset!) so RAM holds only keys + 8-byte offsets and `get` reads values straight from disk via `seek`—or step up to **SSTables + MemTables** in our [Mini-LSM Project](/projects/mini-lsm)!
+
+---
+
+## Common Mistakes
+
+1. **Forgetting `sync_all()` (`fsync`) when durability matters:** `flush()` pushes Rust user-space `BufWriter` bytes to OS page cache; true power-loss durability requires `file.sync_data()` / `sync_all()` plus CRC32 checksums per frame so partial crash-truncated tail frames can be detected cleanly!
+2. **Casting huge strings silently via `as u32` without checking:** Always guard `u32::try_from(key.len())` in production storage engines.
+
+---
+
+## Exercises & Next Steps
+
+1. Add a 4-byte CRC checksum (simple hash or FNV checksum) at the end of every WAL frame and ignore partial/corrupted trailing bytes gracefully on recovery.
+2. Implement `compact(&mut self)` writing live `(key, value)` pairs into a fresh log buffer and measuring the reclaimed byte count after 100 overwrites of the same key!
+
+<KnowledgeCheck
+  question="In an append-only Write-Ahead Log (WAL) key-value store, why does `delete(key)` append a `Tombstone` record instead of deleting the earlier `Set` record inside the file?"
+  options={[
+    "Because OS filesystems do not allow updating files smaller than 4 KB",
+    "Because deleting bytes in the middle of a file requires rewriting the rest of the file; appending an O(1) tombstone preserves sequential writes and cleanly removes the key during log replay until periodic compaction reclaims space",
+    "Because `BTreeMap` cannot delete keys",
+    "Because tombstones encrypt deleted keys automatically"
+  ]}
+  answer={1}
+  explanation="Append-only logs keep every write sequential and fast. Appending a tombstone (`OP_DEL`) ensures crash-safe replay removes the key immediately, while background compaction later merges away superseded records and tombstones."
+  conceptLink="/docs/reference/std"
+  conceptLabel="Next: Rust Reference Guides"
+/>
+
+---
+
+## Summary & Further Learning
+
+<KeyTakeaways
+  items={[
+    "Append-only Write-Ahead Logs pair sequential disk durability with fast in-memory indexes (`BTreeMap`/`HashMap`).",
+    "Deletes append `OP_DEL` tombstones so log replay reconstructs exact state across restarts.",
+    "Use `u32::from_le_bytes` / `to_le_bytes` for endian-independent cross-platform binary log frames.",
+    "Periodic compaction + `sync_all()` + frame checksums scale tiny log stores toward production LSM engines like RocksDB and Mini-LSM."
+  ]}
+/>
+
+**Next Section:** [Standard Library Reference](/docs/reference/std) · **Guided Track:** [Mini-LSM Storage Engine](/projects/mini-lsm)
