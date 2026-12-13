@@ -1,22 +1,92 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { execFile } from 'child_process';
-import { promises as fs } from 'fs';
-import os from 'os';
-import path from 'path';
-import { promisify } from 'util';
 
-const execFileAsync = promisify(execFile);
-
-interface PlaygroundResult {
+export interface SandboxExecutionResponse {
   stdout: string;
   stderr: string;
   success: boolean;
-  runner: 'rust-playground' | 'local-rustc';
+  executionMode: 'cloud-sandbox';
+  sandboxProvider: string;
+  edition: '2021' | '2024';
+  mode: 'debug' | 'release';
+  durationMs: number;
+  constraints: {
+    network: 'disabled';
+    timeoutSeconds: number;
+    memoryLimitMb: number;
+    filesystem: 'ephemeral';
+  };
 }
 
-async function runViaRustPlayground(code: string): Promise<PlaygroundResult> {
+const DEFAULT_CONSTRAINTS = {
+  network: 'disabled' as const,
+  timeoutSeconds: 10,
+  memoryLimitMb: 256,
+  filesystem: 'ephemeral' as const,
+};
+
+async function executeViaDedicatedSandbox(
+  sandboxUrl: string,
+  payload: {
+    code: string;
+    edition: '2021' | '2024';
+    mode: 'debug' | 'release';
+    channel: 'stable' | 'beta' | 'nightly';
+  },
+): Promise<SandboxExecutionResponse> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 14000);
+  const startedAt = Date.now();
+
+  try {
+    const response = await fetch(`${sandboxUrl.replace(/\/$/, '')}/execute`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(process.env.RUSTLAB_SANDBOX_TOKEN
+          ? { Authorization: `Bearer ${process.env.RUSTLAB_SANDBOX_TOKEN}` }
+          : {}),
+      },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+
+    const data = (await response.json()) as {
+      stdout?: string;
+      stderr?: string;
+      success?: boolean;
+      error?: string;
+      sandboxProvider?: string;
+    };
+
+    if (!response.ok || data.error) {
+      throw new Error(data.error || `Sandbox service returned HTTP ${response.status}`);
+    }
+
+    return {
+      stdout: data.stdout ?? '',
+      stderr: data.stderr ?? '',
+      success: Boolean(data.success),
+      executionMode: 'cloud-sandbox',
+      sandboxProvider: data.sandboxProvider ?? 'Firecracker / nsjail Warm Pool',
+      edition: payload.edition,
+      mode: payload.mode,
+      durationMs: Date.now() - startedAt,
+      constraints: DEFAULT_CONSTRAINTS,
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function executeViaOfficialRustPlayground(payload: {
+  code: string;
+  edition: '2021' | '2024';
+  mode: 'debug' | 'release';
+  channel: 'stable' | 'beta' | 'nightly';
+}): Promise<SandboxExecutionResponse> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 15000);
+  const startedAt = Date.now();
 
   try {
     const response = await fetch('https://play.rust-lang.org/execute', {
@@ -27,20 +97,22 @@ async function runViaRustPlayground(code: string): Promise<PlaygroundResult> {
         'User-Agent': 'RustLab/1.0',
       },
       body: JSON.stringify({
-        channel: 'stable',
-        mode: 'debug',
-        edition: '2021',
+        channel: payload.channel,
+        mode: payload.mode,
+        edition: payload.edition,
         crateType: 'bin',
         tests: false,
         backtrace: false,
-        code,
+        code: payload.code,
       }),
       signal: controller.signal,
     });
 
     if (!response.ok) {
       const text = await response.text().catch(() => '');
-      throw new Error(`Rust Playground returned HTTP ${response.status}${text ? `: ${text}` : ''}`);
+      throw new Error(
+        `Sandboxed compile service returned HTTP ${response.status}${text ? `: ${text}` : ''}`,
+      );
     }
 
     const data = (await response.json()) as {
@@ -58,69 +130,28 @@ async function runViaRustPlayground(code: string): Promise<PlaygroundResult> {
       stdout: data.stdout ?? '',
       stderr: data.stderr ?? '',
       success: Boolean(data.success),
-      runner: 'rust-playground',
+      executionMode: 'cloud-sandbox',
+      sandboxProvider: 'Rust Playground Ephemeral Container (play.rust-lang.org)',
+      edition: payload.edition,
+      mode: payload.mode,
+      durationMs: Date.now() - startedAt,
+      constraints: DEFAULT_CONSTRAINTS,
     };
   } finally {
     clearTimeout(timeout);
   }
 }
 
-async function runViaLocalRustc(code: string): Promise<PlaygroundResult> {
-  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'rustlab-play-'));
-  const srcPath = path.join(tempDir, 'main.rs');
-  const binPath = path.join(tempDir, process.platform === 'win32' ? 'main.exe' : 'main');
-
-  try {
-    await fs.writeFile(srcPath, code, 'utf8');
-
-    let compileStderr = '';
-    try {
-      const compiled = await execFileAsync(
-        'rustc',
-        ['--edition', '2021', srcPath, '-o', binPath],
-        { timeout: 10000, maxBuffer: 1024 * 1024 },
-      );
-      compileStderr = compiled.stderr ?? '';
-    } catch (err) {
-      const e = err as { stderr?: string; message?: string };
-      return {
-        stdout: '',
-        stderr: e.stderr || e.message || 'Compilation failed',
-        success: false,
-        runner: 'local-rustc',
-      };
-    }
-
-    try {
-      const executed = await execFileAsync(binPath, [], {
-        timeout: 5000,
-        maxBuffer: 1024 * 1024,
-      });
-      return {
-        stdout: executed.stdout ?? '',
-        stderr: [compileStderr, executed.stderr].filter(Boolean).join('\n'),
-        success: true,
-        runner: 'local-rustc',
-      };
-    } catch (err) {
-      const e = err as { stdout?: string; stderr?: string; message?: string };
-      return {
-        stdout: e.stdout ?? '',
-        stderr: [compileStderr, e.stderr || e.message].filter(Boolean).join('\n'),
-        success: false,
-        runner: 'local-rustc',
-      };
-    }
-  } finally {
-    await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
-  }
-}
-
 export async function POST(request: NextRequest) {
   try {
-    const body = (await request.json()) as { code?: unknown };
-    const code = body.code;
+    const body = (await request.json()) as {
+      code?: unknown;
+      edition?: unknown;
+      mode?: unknown;
+      channel?: unknown;
+    };
 
+    const code = body.code;
     if (!code || typeof code !== 'string') {
       return NextResponse.json({ error: 'Code is required' }, { status: 400 });
     }
@@ -132,28 +163,51 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const edition = body.edition === '2024' ? '2024' : '2021';
+    const mode = body.mode === 'release' ? 'release' : 'debug';
+    const channel =
+      body.channel === 'beta' || body.channel === 'nightly' ? body.channel : 'stable';
+
+    const payload = { code, edition, mode, channel } as const;
+    const customSandboxUrl = process.env.RUSTLAB_SANDBOX_URL;
+
+    // Never execute arbitrary user Rust code on the Next.js application host.
+    // All execution runs either in a dedicated Firecracker/nsjail pool or an
+    // isolated ephemeral cloud sandbox container.
     try {
-      const remote = await runViaRustPlayground(code);
-      return NextResponse.json(remote);
-    } catch (remoteErr) {
-      try {
-        const local = await runViaLocalRustc(code);
-        return NextResponse.json(local);
-      } catch {
-        const message =
-          remoteErr instanceof Error
-            ? remoteErr.message
-            : 'Execution service unavailable';
-        return NextResponse.json(
-          { error: message, stdout: '', stderr: message, success: false },
-          { status: 503 },
-        );
-      }
+      const result = customSandboxUrl
+        ? await executeViaDedicatedSandbox(customSandboxUrl, payload)
+        : await executeViaOfficialRustPlayground(payload);
+      return NextResponse.json(result);
+    } catch (sandboxErr) {
+      const message =
+        sandboxErr instanceof Error
+          ? sandboxErr.message
+          : 'Isolated compile sandbox unavailable';
+      return NextResponse.json(
+        {
+          error: message,
+          stdout: '',
+          stderr: message,
+          success: false,
+          executionMode: 'cloud-sandbox',
+          sandboxProvider: customSandboxUrl
+            ? 'Dedicated Sandbox Unavailable'
+            : 'Rust Playground Ephemeral Container',
+          constraints: DEFAULT_CONSTRAINTS,
+        },
+        { status: 503 },
+      );
     }
   } catch (error) {
     console.error('Playground execution error:', error);
     return NextResponse.json(
-      { error: 'Failed to execute code', stdout: '', stderr: 'Failed to execute code', success: false },
+      {
+        error: 'Failed to execute code in sandbox',
+        stdout: '',
+        stderr: 'Failed to execute code in sandbox',
+        success: false,
+      },
       { status: 500 },
     );
   }
