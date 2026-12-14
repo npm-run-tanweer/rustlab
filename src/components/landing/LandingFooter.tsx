@@ -261,7 +261,7 @@ export function LandingFooter() {
       <div className="flex flex-wrap items-center justify-between gap-4 border-t border-border-primary pt-5 text-xs text-text-tertiary">
         <div className="flex flex-col gap-0.5">
           <span className="text-text-secondary">
-            Curated by{' '}
+            Developed by{' '}
             <a
               href="https://github.com/npm-run-tanweer"
               target="_blank"
@@ -272,6 +272,17 @@ export function LandingFooter() {
             </a>
           </span>
           <span>© {new Date().getFullYear()} All Rights Reserved · MIT Licensed</span>
+          <span className="text-text-secondary">
+            Design by{' '}
+            <a
+              href="https://x.com/AtharvaXDevs"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-medium text-text-primary no-underline hover:text-accent hover:underline underline-offset-4"
+            >
+              Atharva Mhaske
+            </a>
+          </span>
         </div>
 
         <div className="flex items-center gap-2">
