@@ -48,7 +48,29 @@ import {
   ConcurrencyDiagram,
   ConcurrencyExplorer,
 } from '@/components/visualizations/ConcurrencyVisuals';
+import {
+  ProjectFlowDiagram,
+  ProjectCodeWalkthrough,
+} from '@/components/visualizations/ProjectVisuals';
 import type { TocItem } from '@/types/documentation';
+
+function remarkPreserveCodeMeta() {
+  return (tree: unknown) => {
+    function visit(node: { type?: string; meta?: string; data?: { hProperties?: Record<string, unknown> }; children?: unknown[] }) {
+      if (node.type === 'code' && node.meta) {
+        node.data = node.data || {};
+        node.data.hProperties = node.data.hProperties || {};
+        node.data.hProperties['data-meta'] = node.meta;
+      }
+      if (Array.isArray(node.children)) {
+        for (const child of node.children) {
+          if (child && typeof child === 'object') visit(child as typeof node);
+        }
+      }
+    }
+    if (tree && typeof tree === 'object') visit(tree as Parameters<typeof visit>[0]);
+  };
+}
 
 function extractText(node: ReactNode): string {
   if (typeof node === 'string' || typeof node === 'number') return String(node);
@@ -88,6 +110,8 @@ const components = {
   CargoArchitectureDiagram,
   ConcurrencyDiagram,
   ConcurrencyExplorer,
+  ProjectFlowDiagram,
+  ProjectCodeWalkthrough,
   h1: (props: React.HTMLAttributes<HTMLHeadingElement>) => (
     <h1 {...props} className="text-3xl font-semibold tracking-tight mb-6 mt-10 text-text-primary" />
   ),
@@ -127,9 +151,19 @@ const components = {
   li: (props: React.HTMLAttributes<HTMLLIElement>) => (
     <li {...props} className="leading-relaxed" />
   ),
-  code: (props: React.HTMLAttributes<HTMLElement>) => (
-    <code {...props} className="font-mono text-sm bg-bg-code px-1.5 py-0.5 rounded text-accent-dark" />
-  ),
+  code: (props: React.HTMLAttributes<HTMLElement>) => {
+    const isBlockCode =
+      typeof props.className === 'string' && props.className.includes('language-');
+    if (isBlockCode) {
+      return <code {...props} />;
+    }
+    return (
+      <code
+        {...props}
+        className="font-mono text-sm bg-bg-code px-1.5 py-0.5 rounded text-accent-dark"
+      />
+    );
+  },
   pre: MdxPre,
   blockquote: (props: React.QuoteHTMLAttributes<HTMLQuoteElement>) => (
     <blockquote {...props} className="border-l-4 border-accent pl-4 italic text-text-secondary my-4" />
@@ -273,7 +307,7 @@ export default async function DocPage({ params }: DocPageProps) {
       parseFrontmatter: true,
       blockJS: false,
       mdxOptions: {
-        remarkPlugins: [remarkGfm],
+        remarkPlugins: [remarkGfm, remarkPreserveCodeMeta],
       },
     },
   });

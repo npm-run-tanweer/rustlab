@@ -49,6 +49,58 @@ function defaultExtension(lang: string) {
   }
 }
 
+function resolveDownloadName(filename: string | undefined, language: string): string {
+  const ext = defaultExtension(language);
+  const base = (filename ?? '').trim();
+  if (!base) return `snippet.${ext}`;
+  const leaf = base.split('/').pop() || base;
+  if (/\.[a-z0-9]+$/i.test(leaf)) {
+    return leaf;
+  }
+  const normalized = SHELL_LANGS.has(leaf.toLowerCase()) ? 'commands' : leaf;
+  return `${normalized}.${ext}`;
+}
+
+function LanguageFileIcon({ language, filename }: { language: string; filename?: string }) {
+  const lang = language.toLowerCase();
+  const ext = filename?.split('.').pop()?.toLowerCase();
+
+  if (lang === 'rust' || lang === 'rs' || ext === 'rs') {
+    return (
+      <svg
+        width="14"
+        height="14"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.9"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+        className="shrink-0 text-accent"
+      >
+        {/* Stylized Rust cog + core ring */}
+        <circle cx="12" cy="12" r="4.5" />
+        <path d="M12 2.5v2.2M12 19.3v2.2M4.93 4.93l1.56 1.56M17.51 17.51l1.56 1.56M2.5 12h2.2M19.3 12h2.2M4.93 19.07l1.56-1.56M17.51 6.49l1.56-1.56" />
+        <circle cx="12" cy="12" r="1.4" fill="currentColor" />
+      </svg>
+    );
+  }
+
+  if (SHELL_LANGS.has(lang) || ext === 'sh' || ext === 'ps1') {
+    return <Icon name="terminal" size={14} className="text-accent" />;
+  }
+
+  if (lang === 'toml' || ext === 'toml') {
+    return <Icon name="package" size={14} className="text-amber-600 dark:text-amber-400" />;
+  }
+
+  if (lang === 'json' || ext === 'json') {
+    return <Icon name="braces" size={14} className="text-info" />;
+  }
+
+  return <Icon name="file-text" size={14} className="text-text-tertiary" />;
+}
 interface CodeBlockProps {
   code: string;
   filename?: string;
@@ -81,18 +133,14 @@ export function CodeBlock({
   const lines = useHighlightedCode(cleanCode, language);
   const isShell = SHELL_LANGS.has(language.toLowerCase());
   const showNumbers = lineNumbers ?? (lines.length > 1 || !isShell);
-  const downloadName = filename ?? `snippet.${defaultExtension(language)}`;
+  const downloadName = resolveDownloadName(filename, language);
 
   return (
     <ShadcnCodeBlock>
       <CodeBlockHeader>
         <CodeBlockTitle>
-          <Icon
-            name={isShell ? 'terminal' : 'file-text'}
-            size={14}
-            className={isShell ? 'text-accent' : 'text-text-tertiary'}
-          />
-          <span className="truncate">{filename ?? language}</span>
+          <LanguageFileIcon language={language} filename={filename} />
+          <span className="truncate font-mono text-xs">{filename ?? language}</span>
         </CodeBlockTitle>
         <CodeBlockActions>
           <CodeBlockWrapButton wrapped={wrapped} onToggle={() => setWrapped((w) => !w)} />
