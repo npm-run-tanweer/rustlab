@@ -1,18 +1,14 @@
 # Project 2: Zero-Copy Config & Log Parser
 
-In Python or JavaScript, parsing a 500 MB log or config file typically allocates millions of tiny heap `String` objects for every key, value, timestamp, and line—pushing garbage collectors into overdrive.
+In garbage-collected runtimes, parsing structured text allocates a fresh heap string for every section name, key, and string value—saturating the allocator and GC when ingesting megabytes of config or logs.
 
-In Rust, you can parse structured text directly into structs holding **`&'a str` slices into the original buffer**—achieving **zero per-field heap allocations** while catching syntax errors with line numbers!
+In this project, you build a zero-copy INI/config parser that validates UTF-8 **once**, slices tokens directly out of the source string, and packs typed variants cleanly into **`Vec<ConfigItem<'a>>`**.
 
-## Architecture Overview
+## Interactive Vector Pipeline
 
-A clean parser divides work into **Lexing/Splitting -> Typed AST Enum -> Structured Line-Aware Errors**:
+Inspect every stage of how `&'a str` slices flow into a contiguous `Vec<ConfigItem<'a>>`—and what breaks when lifetimes or UTF-8 slice boundaries are violated:
 
-```text
-&'a str source -> .lines().enumerate() -> strip comments/whitespace -> Entry<'a> -> Result<Vec<Entry<'a>>, ParseError>
-```
-
-<LifetimeTimeline variant="struct-ref" />
+<ProjectFlowDiagram project="file-parser" />
 
 Prerequisites before continuing:
 - [Slices](/docs/ownership/slices)
@@ -21,33 +17,41 @@ Prerequisites before continuing:
 
 ---
 
-## Step-by-Step Implementation
+## Project Layout
 
-### Modeling Parsed Entries With Zero-Copy Borrowing
+```toml title="Cargo.toml"
+[package]
+name = "zero-copy-parser"
+version = "0.1.0"
+edition = "2024"
+```
 
-Notice how `ConfigItem<'a>` declares lifetime `'a` so `section`, `key`, and `value` borrow substrings straight out of `source: &'a str` without cloning any characters:
+---
 
-```rust
-// Rust 2021
+## Block-by-Block Breakdown: Why It Works & How It Breaks
+
+### Block 1: Lifetime-Bound Sum Types (`src/ast.rs`)
+
+```rust title="src/ast.rs"
 use std::fmt;
 
 #[derive(Debug, PartialEq)]
-enum ConfigItem<'a> {
-    Section(&'a str),
-    Pair { key: &'a str, value: Value<'a> },
-}
-
-#[derive(Debug, PartialEq)]
-enum Value<'a> {
+pub enum Value<'a> {
     Int(i64),
     Bool(bool),
     Str(&'a str),
 }
 
 #[derive(Debug, PartialEq)]
-struct ParseError {
-    line: usize,
-    reason: &'static str,
+pub enum ConfigItem<'a> {
+    Section(&'a str),
+    Pair { key: &'a str, value: Value<'a> },
+}
+
+#[derive(Debug, PartialEq)]
+pub struct ParseError {
+    pub line: usize,
+    pub reason: &'static str,
 }
 
 impl fmt::Display for ParseError {
@@ -57,7 +61,14 @@ impl fmt::Display for ParseError {
 }
 
 impl std::error::Error for ParseError {}
+```
 
+- **Why it works (`ConfigItem<'a>`):** Because every `&'a str` slice inside `Value<'a>` and `ConfigItem<'a>` stores just `(ptr, len)` (16 bytes) pointing into the caller's source string, **`Vec<ConfigItem<'a>>` packs all parsed entries densely into one single contiguous buffer** with zero per-token `String` heap allocations!
+- **How it breaks:** Forgetting `<'a>` triggers `E0106: missing lifetime specifier`, because Rust forbids storing unanchored references inside structs/enums. Trying to return `Vec<ConfigItem<'a>>` after dropping the temporary source `String` fails compilation (`E0597`) instead of dangling at runtime!
+
+### Block 2: Comment Stripping, Section Headers, and `split_once` (`src/parser.rs`)
+
+```rust title="src/parser.rs"
 fn parse_value(raw: &str) -> Value<'_> {
     if raw == "true" {
         Value::Bool(true)
@@ -70,19 +81,20 @@ fn parse_value(raw: &str) -> Value<'_> {
     }
 }
 
-fn parse_config(source: &str) -> Result<Vec<ConfigItem<'_>>, ParseError> {
-    let mut items = Vec::new();
+pub fn parse_config(source: &str) -> Result<Vec<ConfigItem<'_>>, ParseError> {
+    // Pre-size vector hint based on non-empty lines to reduce reallocations!
+    let mut items = Vec::with_capacity(source.lines().count());
 
     for (idx, raw_line) in source.lines().enumerate() {
         let line_no = idx + 1;
-        // Strip inline `#` comments (outside quotes for simplicity here) and whitespace
         let clean = raw_line.split('#').next().unwrap_or("").trim();
         if clean.is_empty() {
             continue;
         }
 
-        if clean.starts_with('[') && clean.ends_with(']') {
-            let name = clean[1..clean.len() - 1].trim();
+        // Using strip_prefix/strip_suffix is 100% panic-free on ALL UTF-8 inputs!
+        if let Some(inner) = clean.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            let name = inner.trim();
             if name.is_empty() {
                 return Err(ParseError {
                     line: line_no,
@@ -100,8 +112,7 @@ fn parse_config(source: &str) -> Result<Vec<ConfigItem<'_>>, ParseError> {
             });
         };
 
-        let key = k.trim();
-        let val = v.trim();
+        let (key, val) = (k.trim(), v.trim());
         if key.is_empty() || val.is_empty() {
             return Err(ParseError {
                 line: line_no,
@@ -117,83 +128,122 @@ fn parse_config(source: &str) -> Result<Vec<ConfigItem<'_>>, ParseError> {
 
     Ok(items)
 }
+```
 
-fn main() {
-    let sample = r#"
-        # Server settings
-        [server]
-        port = 8080
-        tls = true
-        host = "127.0.0.1"
-    "#;
+- **Why `strip_prefix` + `split_once` works:** Both return `Option` checked strictly on valid UTF-8 `char` boundaries, and `let ... else` diverges cleanly on malformed lines with exact 1-based line numbers! Pre-sizing `Vec::with_capacity(source.lines().count())` avoids intermediate vector doubling reallocations.
+- **How naive slicing breaks:** Writing `if clean.starts_with('[') { &clean[1..clean.len() - 1] }` breaks in **two** ways: (1) if input is `"["` (`len == 1`), `clean[1..0]` panics (`slice index starts at 1 but ends at 0`), and (2) if input starts with `[` and ends with `'🦀'` (no closing `]`), `clean.len() - 1` slices right inside the 4-byte emoji and **panics at runtime**!
 
-    match parse_config(sample) {
-        Ok(entries) => {
-            for entry in entries {
-                println!("{entry:?}");
-            }
-        }
-        Err(err) => eprintln!("Parse failed -> {err}"),
+### Block 3: Driver & Lifetime Boundary Check (`src/main.rs`)
+
+```rust title="src/main.rs"
+fn main() -> Result<(), ParseError> {
+    let raw = String::from(
+        "# App Config\n[server]\nport = 8080\ntls = true\nhost = \"127.0.0.1\"\n",
+    );
+
+    let parsed: Vec<ConfigItem<'_>> = parse_config(&raw)?;
+    println!("Parsed {} item(s) with 0 token allocations:", parsed.len());
+    for item in &parsed {
+        println!("  {item:?}");
     }
+    Ok(())
 }
 ```
 
-### Expected Output
+- **Why it works:** `raw` outlives `parsed`, so every `&'a str` pointer inside `parsed` points cleanly inside `raw`'s single heap allocation.
+- **How it breaks:** Writing `let parsed = { let tmp = load_file(); parse_config(&tmp)? };` attempts to keep `Vec<ConfigItem<'a>>` alive after `tmp` drops at `}`—rejected immediately with **`E0597: tmp does not live long enough`**!
+
+---
+
+## Interactive Block-by-Block Explorer (`Why It Works` vs `How It Breaks`)
+
+<ProjectCodeWalkthrough
+  title="Zero-Copy Parser: Block Diagnosis & Vector Trace"
+  blocks={[
+    {
+      title: "AST Borrowing Lifetime",
+      filename: "src/ast.rs",
+      workingCode: `pub enum ConfigItem<'a> {
+    Section(&'a str),
+    Pair { key: &'a str, value: &'a str },
+}`,
+      brokenCode: `pub fn parse_from_temp() -> Vec<ConfigItem<'static>> {
+    let tmp = String::from("[db]\\nport = 5432");
+    parse_config(&tmp).unwrap() // E0597: tmp drops at end of fn!
+}`,
+      whyItWorks: "Tying ConfigItem<'a> to the input slice lifetime lets Vec<ConfigItem<'a>> hold zero-cost fat pointers `(ptr, len)` straight into the input buffer.",
+      howItBreaks: "Returning borrowed AST slices referencing a local String fails borrow checking (E0597). When AST must outlive input, store String or Arc<str> instead.",
+      vectorTrace: "Vec<ConfigItem<'a>> stores 32-byte enums inline; zero per-key or per-value heap allocations occur during parse_config."
+    },
+    {
+      title: "Delimiter Stripping",
+      filename: "src/parser.rs",
+      workingCode: `if let Some(inner) = clean.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+    return Ok(inner.trim());
+}`,
+      brokenCode: `if clean.starts_with('[') {
+    // PANIC on input "[" (1..0) OR "[🦀" (cuts middle of UTF-8 emoji)!
+    return Ok(&clean[1..clean.len() - 1]);
+}`,
+      whyItWorks: "strip_prefix and strip_suffix check ASCII boundaries safely without raw index subtraction.",
+      howItBreaks: "Manual byte offset math fails on 1-byte inputs like '[' or slices into the middle of multi-byte UTF-8 code points.",
+      vectorTrace: "Sub-slicing &str only adjusts the (ptr, len) fat pointer registers—zero bytes copied in memory."
+    },
+    {
+      title: "Error Short-Circuiting",
+      filename: "src/parser.rs",
+      workingCode: `let Some((k, v)) = clean.split_once('=') else {
+    return Err(ParseError { line: line_no, reason: "missing '='" });
+};`,
+      brokenCode: `let parts: Vec<&str> = clean.split('=').collect(); // Allocates Vec EVERY line!
+let k = parts[0];
+let v = parts[1]; // PANICS on missing '=' AND drops extra '=' in \`token=a=b\`!`,
+      whyItWorks: "split_once('=') handles values containing '=' (e.g., base64 tokens) cleanly without allocating a Vec per line.",
+      howItBreaks: ".split('=').collect::<Vec<_>>() wastes a heap Vec on every single line, breaks on multiple '=', and panics on parts[1].",
+      vectorTrace: "split_once works in 2 stack fat-pointers; split().collect() triggers one heap Vec allocation per parsed line."
+    }
+  ]}
+/>
+
+---
+
+## Expected Output
 
 ```text
-Section("server")
-Pair { key: "port", value: Int(8080) }
-Pair { key: "tls", value: Bool(true) }
-Pair { key: "host", value: Str("127.0.0.1") }
+Parsed 4 item(s) with 0 token allocations:
+  Section("server")
+  Pair { key: "port", value: Int(8080) }
+  Pair { key: "tls", value: Bool(true) }
+  Pair { key: "host", value: Str("127.0.0.1") }
 ```
 
 ---
 
-## Internal Working: Lifetime Safety Guarantee & UTF-8 Boundaries
+## Exercises & Knowledge Check
 
-1. **Zero Heap Allocations per Token:**
-   Every `Section("server")`, `key: "port"`, and `Str("127.0.0.1")` stores only a `(ptr, len)` 16-byte slice directly inside `sample`. If `sample` were dropped while `entries` remained live, `rustc` rejects it at compile time (`E0597`)!
-2. **Why `split_once` & ASCII Delimiters Are UTF-8 Safe:**
-   Why didn't `clean[1..clean.len() - 1]` panic on multi-byte UTF-8 sections like `[🦀]`? Because we checked **`clean.starts_with('[') && clean.ends_with(']')`** first! `'['` and `']'` are 1-byte ASCII characters (`1` byte at front and `1` byte at end), proving byte offsets `1` and `clean.len() - 1` fall cleanly on UTF-8 `char` boundaries! (Prefer **`clean.strip_prefix('[')?.strip_suffix(']')?`** in production—even cleaner and zero slice indexing!)
-
----
-
-## Common Mistakes
-
-1. **Slicing `[1..len - 1]` without verifying ASCII delimiter bytes first:** Use `.strip_prefix('[')` and `.strip_suffix(']')` so panics on arbitrary Unicode slices become impossible!
-2. **Swallowing line numbers on syntax errors:** Recording `enumerate()` + 1-based `line: usize` in your error struct makes debugging bad input effortless.
-
----
-
-## Exercises & Next Steps
-
-1. Refactor `clean.starts_with('[')` into `if let Some(section) = clean.strip_prefix('[').and_then(|s| s.strip_suffix(']'))` so there are zero raw index operations in the entire parser!
-2. Preserve `#` characters *inside* quoted strings (`title = "C# & Rust"`) instead of blindly splitting comments at `#`.
+1. Handle quoted strings containing `#` (`url = "https://site#anchor"`) before stripping comments so URL fragments are preserved cleanly.
+2. Benchmark `Vec::new()` vs `Vec::with_capacity(source.lines().count())` on a 50,000-line config string (`cargo run --release`) and observe the reduced `realloc` calls.
 
 <KnowledgeCheck
-  question="What guarantees prevent `ConfigItem<'_>` slices inside `Vec<ConfigItem<'_>>` from ever pointing to freed memory?"
+  question={"Why is `clean.split_once('=')` strictly better than `clean.split('=').collect::<Vec<_>>()` for parsing `key = value` lines?"}
   options={[
-    "Because `parse_config` secretly clones every token into an internal arena",
-    "Because `ConfigItem<'a>` carries the lifetime `'a` tied to `source: &'a str`; Rust's borrow checker forbids dropping or mutating `source` while any `ConfigItem<'a>` remains in use",
-    "Because `&'a str` is automatically `'static`",
-    "Because `Vec` runs reference counting on elements"
+    "`split` only works on ASCII strings",
+    "`split_once` avoids allocating a temporary `Vec` on every line, handles values that themselves contain `'='` (`token=abc=`), and returns `Option` safely instead of panicking on `parts[1]`",
+    "`split_once` mutates the source string in place",
+    "`split_once` converts values automatically into integers"
   ]}
   answer={1}
-  explanation="By connecting `ConfigItem<'a>`'s output lifetime directly to `source: &'a str` in `parse_config(source: &str) -> Result<Vec<ConfigItem<'_>>, ParseError>`, Rust guarantees compile-time memory safety with zero string copies."
+  explanation="Each `.collect::<Vec<_>>()` allocates on the heap per line and splits extra `'='` characters inside base64 or query values. `split_once` breaks strictly on the first `'='` with zero allocations."
   conceptLink="/docs/projects/http-server"
-  conceptLabel="Next Project: Single-Threaded HTTP/1.1 Server"
+  conceptLabel="Next Project: HTTP/1.1 Server From Scratch"
 />
-
----
-
-## Summary & Further Learning
 
 <KeyTakeaways
   items={[
-    "Zero-copy parsers return structs parameterized over `<'a>` borrowing slices directly from the input buffer.",
-    "Prefer `.strip_prefix()`, `.strip_suffix()`, and `.split_once()` over raw byte slicing `[a..b]` to avoid UTF-8 boundary panics.",
-    "Track 1-based line numbers in a structured `ParseError` implementing `Display` and `std::error::Error`."
+    "Parameterize AST enums with `<'a>` when parsed structures have shorter lifetime than the backing text buffer.",
+    "Use `strip_prefix`/`strip_suffix` and `split_once` instead of `[1..len-1]` or per-line `Vec` splits.",
+    "Pre-reserve output vectors with `Vec::with_capacity` and report 1-based line numbers in typed `ParseError` values."
   ]}
 />
 
-**Next Project:** [HTTP/1.1 Server](/docs/projects/http-server) · **Reference:** [serde Zero-Copy Deserialization](https://serde.rs/lifetimes.html)
+**Next Project:** [HTTP/1.1 Server From Scratch](/docs/projects/http-server) · **Reference:** [serde Zero-Copy Lifetimes](https://serde.rs/lifetimes.html)

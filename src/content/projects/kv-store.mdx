@@ -1,200 +1,283 @@
-# Project 5: Persistent Key-Value Store (Write-Ahead Log)
+# Project 5: Persistent Key-Value Store (WAL + Index)
 
-In-memory `HashMap`s and `BTreeMap`s vanish the instant power drops. Real databases—Redis AOF, SQLite WAL, RocksDB, and LSM-Tree storage engines—pair **fast in-memory indexes (`BTreeMap`)** with an **append-only disk log (Write-Ahead Log / WAL)** so committed writes survive crashes and rebuild the in-memory index on restart!
+In-memory `BTreeMap`s vanish the instant power drops. Real databases pair **fast in-memory indexes (`BTreeMap`)** with **sequential append-only disk logs (Write-Ahead Logs / WAL)** so mutations survive restarts without slow random file updates.
 
-Explore the full multi-week LSM storage engine path in our [Mini-LSM Project Hub](/projects/mini-lsm); here we build a clean, self-contained **log-structured append-only KV engine** (`Bitcask`-style)!
+Explore the full LSM-Tree engine in our [Mini-LSM Project Hub](/projects/mini-lsm); here we dissect a complete **Bitcask-style WAL Key-Value Store** block by block, focusing on **byte vector framing**, **why sequential appends + tombstones work**, and **how naive disk logs break on crashes**.
 
-## Architecture Overview
+## Interactive Vector Pipeline
 
-Why append-only logs instead of random in-place file overwrites?
-- **Sequential disk appends** are orders of magnitude faster than scattered random writes and naturally crash-recoverable!
-- An in-memory `BTreeMap<String, Option<String>>` (or byte-offset index!) gives fast O(log N) sorted range scans & lookups while every `set`/`delete` appends cleanly to a framed log record:
+Click any node below to trace binary byte-vector encoding (`Vec<u8>`), append-only flushing, O(1) delete tombstones, and crash replay:
 
-```text
-Write: SET/DEL -> Encode Frame (op + key_len + val_len + bytes) -> Append & Flush Log -> Update MemTable
-Boot:  Open Log -> Replay Valid Frames Sequentially -> Rebuild MemTable State -> Ready!
-```
-
-<DataStructureDiagram kind="hashmap" />
+<ProjectFlowDiagram project="kv-store" />
 
 Prerequisites before continuing:
+- [Vectors](/docs/data-structures/vectors)
 - [Hash Maps](/docs/data-structures/hash-maps)
-- [`Result` & Error Handling](/docs/error-handling/custom-errors)
+- [`Result` & Error Handling](/docs/error-handling/result)
 
 ---
 
-## Step-by-Step Implementation
+## Project Layout
 
-### Framed Log Encoding + Crash-Safe Replay (`Read + Write + Seek`)
+```toml title="Cargo.toml"
+[package]
+name = "wal-kv"
+version = "0.1.0"
+edition = "2024"
+```
 
-Writing clean binary/framed records (`u8 op + u32 key_len + u32 val_len + key + val`) works identically across real `File` handles AND an in-memory `Cursor<Vec<u8>>` so we can verify recovery without leaving stray temp files behind:
+---
 
-```rust
-// Rust 2021
+## Block-by-Block Breakdown: Why It Works & How It Breaks
+
+### Block 1: Binary Frame Encoding Into a Single `Vec<u8>` Buffer (`src/codec.rs`)
+
+Instead of calling `write_all` 5 separate times per mutation (5 syscalls!), pack the whole record into **one reusable `Vec<u8>` frame**:
+
+```rust title="src/codec.rs"
+pub const OP_SET: u8 = 1;
+pub const OP_DEL: u8 = 2;
+pub const MAX_KEY_BYTES: usize = 64 * 1024; // Guard against corrupt frame OOM!
+
+pub fn encode_frame(buf: &mut Vec<u8>, op: u8, key: &str, val: Option<&str>) -> std::io::Result<()> {
+    let klen = u32::try_from(key.len())
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "key too large"))?;
+
+    buf.clear();
+    buf.push(op);
+    buf.extend_from_slice(&klen.to_le_bytes());
+    buf.extend_from_slice(key.as_bytes());
+
+    if let Some(v) = val {
+        let vlen = u32::try_from(v.len())
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "val too large"))?;
+        buf.extend_from_slice(&vlen.to_le_bytes());
+        buf.extend_from_slice(v.as_bytes());
+    }
+    Ok(())
+}
+```
+
+- **Why `Vec<u8>` length-prefixed framing works:** Length-prefixed binary records (`to_le_bytes()`) store arbitrary newlines, `=`, and UTF-8 bytes safely with **zero escaping**, and assembling inside one `buf: &mut Vec<u8>` writes the entire frame in **1 atomic `write_all(&buf)`** syscall!
+- **How naive text formats break:** Saving `key=val\n` lines silently corrupts the entire database if any key or value contains `=` or `\n`, and doing `key.len() as u32` silently truncates keys > 4 GB instead of failing cleanly via `u32::try_from`!
+
+### Block 2: Append-Only Writes, Tombstones, and In-Memory `BTreeMap` (`src/store.rs`)
+
+```rust title="src/store.rs"
 use std::collections::BTreeMap;
-use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 
-const OP_SET: u8 = 1;
-const OP_DEL: u8 = 2;
-
-struct KvStore<S: Read + Write + Seek> {
+pub struct KvStore<S: Read + Write + Seek> {
     log: S,
     index: BTreeMap<String, String>,
+    frame_buf: Vec<u8>,
 }
 
 impl<S: Read + Write + Seek> KvStore<S> {
-    fn open(mut log: S) -> io::Result<Self> {
-        log.seek(SeekFrom::Start(0))?;
-        let mut index = BTreeMap::new();
-
-        // Replay log frames sequentially from byte 0 until EOF!
-        loop {
-            let mut op = [0_u8; 1];
-            match log.read_exact(&mut op) {
-                Ok(()) => {}
-                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break,
-                Err(e) => return Err(e),
-            }
-
-            let mut klen_buf = [0_u8; 4];
-            log.read_exact(&mut klen_buf)?;
-            let klen = u32::from_le_bytes(klen_buf) as usize;
-
-            let mut key_bytes = vec![0_u8; klen];
-            log.read_exact(&mut key_bytes)?;
-            let key = String::from_utf8(key_bytes)
-                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid utf-8 key"))?;
-
-            match op[0] {
-                OP_SET => {
-                    let mut vlen_buf = [0_u8; 4];
-                    log.read_exact(&mut vlen_buf)?;
-                    let vlen = u32::from_le_bytes(vlen_buf) as usize;
-
-                    let mut val_bytes = vec![0_u8; vlen];
-                    log.read_exact(&mut val_bytes)?;
-                    let val = String::from_utf8(val_bytes)
-                        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid utf-8 val"))?;
-                    index.insert(key, val);
-                }
-                OP_DEL => {
-                    // Tombstone removes key cleanly during replay!
-                    index.remove(&key);
-                }
-                other => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!("unknown op tag {other}"),
-                    ));
-                }
-            }
-        }
-
-        // Seek to end ready for appending new writes
-        log.seek(SeekFrom::End(0))?;
-        Ok(Self { log, index })
-    }
-
-    fn set(&mut self, key: &str, val: &str) -> io::Result<()> {
-        self.log.write_all(&[OP_SET])?;
-        self.log.write_all(&(key.len() as u32).to_le_bytes())?;
-        self.log.write_all(key.as_bytes())?;
-        self.log.write_all(&(val.len() as u32).to_le_bytes())?;
-        self.log.write_all(val.as_bytes())?;
+    pub fn set(&mut self, key: &str, val: &str) -> io::Result<()> {
+        encode_frame(&mut self.frame_buf, OP_SET, key, Some(val))?;
+        self.log.write_all(&self.frame_buf)?;
         self.log.flush()?;
         self.index.insert(key.to_string(), val.to_string());
         Ok(())
     }
 
-    fn delete(&mut self, key: &str) -> io::Result<()> {
-        self.log.write_all(&[OP_DEL])?;
-        self.log.write_all(&(key.len() as u32).to_le_bytes())?;
-        self.log.write_all(key.as_bytes())?;
+    pub fn delete(&mut self, key: &str) -> io::Result<()> {
+        // Append an O(1) tombstone instead of rewriting earlier gigabytes on disk!
+        encode_frame(&mut self.frame_buf, OP_DEL, key, None)?;
+        self.log.write_all(&self.frame_buf)?;
         self.log.flush()?;
         self.index.remove(key);
         Ok(())
     }
 
-    fn get(&self, key: &str) -> Option<&str> {
-        self.index.get(key).map(|s| s.as_str())
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.index.get(key).map(String::as_str)
+    }
+
+    pub fn into_inner_log(self) -> S {
+        self.log
     }
 }
+```
 
-fn main() -> io::Result<()> {
-    // 1. Write mutations to an in-memory backing log (swap with `OpenOptions::new().read(true).write(true).create(true)`)
-    let backing = Cursor::new(Vec::<u8>::new());
-    let mut db = KvStore::open(backing)?;
+- **Why writing disk BEFORE inserting into `BTreeMap` works:** If `write_all` or `flush` returns `Err` (disk full!), `?` returns early **before** modifying `self.index`, keeping in-memory state consistent with durable storage! And keeping `frame_buf: Vec<u8>` inside `KvStore` avoids allocating a temporary vector per write.
+- **How deleting from RAM alone breaks:** If `delete(key)` only ran `self.index.remove(key)` without writing an `OP_DEL` tombstone to disk, the old `OP_SET` frame remains in the log—meaning **restarting the database silently resurrects deleted keys!**
+
+### Block 3: Crash-Safe Log Replay (`src/replay.rs`)
+
+```rust title="src/replay.rs"
+impl<S: Read + Write + Seek> KvStore<S> {
+    pub fn open(mut log: S) -> io::Result<Self> {
+        log.seek(SeekFrom::Start(0))?;
+        let mut index = BTreeMap::new();
+
+        loop {
+            let mut op = [0_u8; 1];
+            match log.read_exact(&mut op) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break, // Normal log end!
+                Err(e) => return Err(e),
+            }
+
+            let mut len_buf = [0_u8; 4];
+            log.read_exact(&mut len_buf)?;
+            let klen = u32::from_le_bytes(len_buf) as usize;
+            if klen > MAX_KEY_BYTES {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "corrupt key len"));
+            }
+
+            let mut key_vec = vec![0_u8; klen];
+            log.read_exact(&mut key_vec)?;
+            let key = String::from_utf8(key_vec)
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid utf-8 key"))?;
+
+            match op[0] {
+                OP_SET => {
+                    log.read_exact(&mut len_buf)?;
+                    let vlen = u32::from_le_bytes(len_buf) as usize;
+                    let mut val_vec = vec![0_u8; vlen];
+                    log.read_exact(&mut val_vec)?;
+                    let val = String::from_utf8(val_vec)
+                        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid utf-8 val"))?;
+                    index.insert(key, val);
+                }
+                OP_DEL => {
+                    index.remove(&key);
+                }
+                tag => {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, format!("bad op {tag}")));
+                }
+            }
+        }
+
+        log.seek(SeekFrom::End(0))?;
+        Ok(Self {
+            log,
+            index,
+            frame_buf: Vec::with_capacity(256),
+        })
+    }
+}
+```
+
+- **Why validating `klen` & `UnexpectedEof` matters:** Checking `klen > MAX_KEY_BYTES` before running `vec![0_u8; klen]` prevents one corrupted bit (`0xFFFFFFFF`) from asking the OS for a **4 GB vector** (`OOM crash`), while treating `UnexpectedEof` strictly at the `op` boundary detects normal end-of-log cleanly!
+- **How restarting simulation works (`src/main.rs`):**
+
+```rust title="src/main.rs"
+use std::io::Cursor;
+
+fn main() -> std::io::Result<()> {
+    let mut db = KvStore::open(Cursor::new(Vec::new()))?;
     db.set("mascot", "Ferris")?;
-    db.set("lang", "Rust")?;
+    db.set("edition", "2024")?;
     db.set("mascot", "Cuddly Ferris")?;
-    db.delete("lang")?;
+    db.delete("edition")?;
 
-    let raw_disk_bytes = db.log.into_inner();
-    println!("Persisted {} log bytes to storage.", raw_disk_bytes.len());
+    let persisted_bytes = db.into_inner_log().into_inner();
+    println!("Persisted {} bytes to WAL.", persisted_bytes.len());
 
-    // 2. Simulate restart: drop old index completely and replay ONLY from disk bytes!
-    let recovered = KvStore::open(Cursor::new(raw_disk_bytes))?;
-    println!("After restart -> mascot={:?}, lang={:?}", recovered.get("mascot"), recovered.get("lang"));
+    // Reboot strictly from raw bytes: old BTreeMap is completely gone!
+    let rebooted = KvStore::open(Cursor::new(persisted_bytes))?;
+    println!(
+        "After reboot -> mascot={:?}, edition={:?}",
+        rebooted.get("mascot"),
+        rebooted.get("edition")
+    );
     Ok(())
 }
 ```
 
-### Expected Output
-
-```text
-Persisted 62 log bytes to storage.
-After restart -> mascot=Some("Cuddly Ferris"), lang=None
-```
-
 ---
 
-## Internal Working: Compaction, Checksums, and Byte-Offset Indexes
+## Interactive Block-by-Block Explorer (`Why It Works` vs `How It Breaks`)
 
-1. **Why Deleted Keys Write Tombstones (`OP_DEL`) Instead of Erasing Earlier Bytes:**
-   In an append-only log, erasing middle bytes would require shifting gigabytes of file data! Writing a tiny `OP_DEL` **tombstone** keeps writes strictly O(1) append-only.
-2. **Compaction (Preventing Infinite Log Growth):**
-   Because overwriting `"mascot"` appends a second record rather than deleting the first, periodic **compaction** writes only the live keys from `index` into a fresh compact `.log` file and swaps it atomically via `fs::rename`, discarding dead history!
-3. **Scaling Beyond RAM (`Bitcask` Offset Map & `LSM-Tree`):**
-   If values are 1 GB total, keeping all values inside `index: BTreeMap<String, String>` uses 1 GB RAM. Instead, store **`BTreeMap<String, u64>`** (key -> file byte offset!) so RAM holds only keys + 8-byte offsets and `get` reads values straight from disk via `seek`—or step up to **SSTables + MemTables** in our [Mini-LSM Project](/projects/mini-lsm)!
-
----
-
-## Common Mistakes
-
-1. **Forgetting `sync_all()` (`fsync`) when durability matters:** `flush()` pushes Rust user-space `BufWriter` bytes to OS page cache; true power-loss durability requires `file.sync_data()` / `sync_all()` plus CRC32 checksums per frame so partial crash-truncated tail frames can be detected cleanly!
-2. **Casting huge strings silently via `as u32` without checking:** Always guard `u32::try_from(key.len())` in production storage engines.
-
----
-
-## Exercises & Next Steps
-
-1. Add a 4-byte CRC checksum (simple hash or FNV checksum) at the end of every WAL frame and ignore partial/corrupted trailing bytes gracefully on recovery.
-2. Implement `compact(&mut self)` writing live `(key, value)` pairs into a fresh log buffer and measuring the reclaimed byte count after 100 overwrites of the same key!
-
-<KnowledgeCheck
-  question="In an append-only Write-Ahead Log (WAL) key-value store, why does `delete(key)` append a `Tombstone` record instead of deleting the earlier `Set` record inside the file?"
-  options={[
-    "Because OS filesystems do not allow updating files smaller than 4 KB",
-    "Because deleting bytes in the middle of a file requires rewriting the rest of the file; appending an O(1) tombstone preserves sequential writes and cleanly removes the key during log replay until periodic compaction reclaims space",
-    "Because `BTreeMap` cannot delete keys",
-    "Because tombstones encrypt deleted keys automatically"
+<ProjectCodeWalkthrough
+  title="WAL KV Store: Block Diagnosis & Storage Vector Trace"
+  blocks={[
+    {
+      title: "Buffered Binary Frame",
+      filename: "src/codec.rs",
+      workingCode: `buf.clear();
+buf.push(op);
+buf.extend_from_slice(&klen.to_le_bytes());
+buf.extend_from_slice(key.as_bytes());
+log.write_all(&buf)?;`,
+      brokenCode: `// BUG: Raw text delimiting breaks if value contains '=' or '\\n'!
+let line = format!("{key}={val}\\n");
+log.write_all(line.as_bytes())?;`,
+      whyItWorks: "Packing `[op][klen][key][vlen][val]` into one reusable `Vec<u8>` allows arbitrary UTF-8 or multi-line strings and emits 1 single syscall per write.",
+      howItBreaks: "Text delimiters (`=`, `\\n`) corrupt parsing on multi-line values or raw binary blobs unless painstakingly escaped.",
+      vectorTrace: "`self.frame_buf: Vec<u8>` resets `len = 0` via `.clear()` so repeated `set` calls reuse 1 heap allocation."
+    },
+    {
+      title: "Tombstone Delete Invariant",
+      filename: "src/store.rs",
+      workingCode: `encode_frame(&mut self.frame_buf, OP_DEL, key, None)?;
+self.log.write_all(&self.frame_buf)?;
+self.log.flush()?;
+self.index.remove(key);`,
+      brokenCode: `// BUG: Removes key in RAM only! Old OP_SET stays in WAL!
+self.index.remove(key);
+// Next restart replays old OP_SET and RESURRECTS the deleted key!`,
+      whyItWorks: "Appending an `OP_DEL` tombstone keeps writes fast/sequential while instructing log replay to erase prior `OP_SET` entries.",
+      howItBreaks: "Skipping disk tombstones means deleted keys magically reappear after every reboot!",
+      vectorTrace: "Appends `[2, klen, key...]` vector frame cleanly to log tail (never shifts existing disk offsets)."
+    },
+    {
+      title: "Corrupt Length Guard",
+      filename: "src/replay.rs",
+      workingCode: `let klen = u32::from_le_bytes(len_buf) as usize;
+if klen > MAX_KEY_BYTES {
+    return Err(io::Error::new(io::ErrorKind::InvalidData, "corrupt key len"));
+}
+let mut key_vec = vec![0_u8; klen];`,
+      brokenCode: `let klen = u32::from_le_bytes(len_buf) as usize;
+// BUG: Corrupted disk header (0xFFFF_FFFF) triggers a 4 GB allocation -> OOM crash!
+let mut key_vec = vec![0_u8; klen];`,
+      whyItWorks: "Bounding `klen` before allocating `Vec<u8>` fails cleanly with `InvalidData` on bit flips or garbage files instead of crashing.",
+      howItBreaks: "Unchecked disk lengths let a single corrupt 4-byte integer attempt multi-gigabyte allocations during boot.",
+      vectorTrace: "Bounded `key_vec` / `val_vec` buffers read exact frame payloads and hand ownership into `String::from_utf8` (zero extra copy!)."
+    }
   ]}
-  answer={1}
-  explanation="Append-only logs keep every write sequential and fast. Appending a tombstone (`OP_DEL`) ensures crash-safe replay removes the key immediately, while background compaction later merges away superseded records and tombstones."
-  conceptLink="/docs/reference/std"
-  conceptLabel="Next: Rust Reference Guides"
 />
 
 ---
 
-## Summary & Further Learning
+## Expected Output
+
+```text
+Persisted 68 bytes to WAL.
+After reboot -> mascot=Some("Cuddly Ferris"), edition=None
+```
+
+---
+
+## Exercises & Knowledge Check
+
+1. Implement `compact(&mut self) -> io::Result<()>` writing all live pairs from `self.index` into a fresh `Vec<u8>` log and shrinking total bytes after overwriting the same key 50 times!
+2. Notice `String::from_utf8(key_vec)` takes ownership of `Vec<u8>` **without copying bytes**! Add a `set_bytes` variant exploring why `from_utf8` is O(N) validation only with zero heap reallocation.
+
+<KnowledgeCheck
+  question={"Why does `encode_frame` assemble bytes inside `self.frame_buf: Vec<u8>` before calling `self.log.write_all(&self.frame_buf)` instead of calling `self.log.write_all` separately for `op`, `klen`, `key`, `vlen`, and `val`?"}
+  options={[
+    "Because `std::io::Write` cannot write integers",
+    "Packing into one `Vec<u8>` issues a single `write_all` syscall per record instead of 5 separate syscalls, reduces partial torn-write windows on crashes, and reuses `frame_buf`'s heap capacity across writes",
+    "Because `Vec<u8>` automatically encrypts records",
+    "Because `log.write_all` moves ownership of `key`"
+  ]}
+  answer={1}
+  explanation="Each unbuffered `write_all` onto an OS `File` triggers a kernel syscall. Staging into a reusable `frame_buf` (`Vec<u8>`) batches the entire frame into one contiguous write with zero extra heap allocations per call."
+  conceptLink="/docs/reference/std"
+  conceptLabel="Next Section: Standard Library Reference"
+/>
 
 <KeyTakeaways
   items={[
-    "Append-only Write-Ahead Logs pair sequential disk durability with fast in-memory indexes (`BTreeMap`/`HashMap`).",
-    "Deletes append `OP_DEL` tombstones so log replay reconstructs exact state across restarts.",
-    "Use `u32::from_le_bytes` / `to_le_bytes` for endian-independent cross-platform binary log frames.",
-    "Periodic compaction + `sync_all()` + frame checksums scale tiny log stores toward production LSM engines like RocksDB and Mini-LSM."
+    "Binary length-prefixed frames (`[op][klen][key][vlen][val]`) handle arbitrary strings/newlines without escaping bugs.",
+    "Stage each record into one reusable `Vec<u8>` buffer (`frame_buf.clear()`) and always persist disk writes BEFORE mutating `BTreeMap`.",
+    "Append `OP_DEL` tombstones for O(1) deletes and validate `klen`/`vlen` before allocating replay vectors.",
+    "Pair with compaction + `sync_data()` + frame CRC32 checksums in production storage engines like our Mini-LSM guide."
   ]}
 />
 

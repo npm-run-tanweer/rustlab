@@ -1,63 +1,65 @@
 # Project 1: Build a CLI Application (`grrs`-lite)
 
-Command-line tools are one of Rust's greatest sweet spots: they compile to a single zero-dependency static binary, start in ~1 millisecond, handle UTF-8 text and raw OS paths reliably, and never ask users to install a runtime VM.
+A production Rust CLI is more than a quick `println!` inside `main`: it parses flags cleanly without panicking, streams arbitrarily huge files in bounded memory, locks `stdout` for high-throughput output, and separates testable logic from OS process wiring.
 
-In this project, you build **`grrs-lite`**—a clean text-search CLI inspired by `grep` and Rust's famous `ripgrep`—while learning argument parsing, buffered streaming I/O (`BufRead`), locked stdout performance, and unit testing. (See also our interactive [CLI Book Project](/projects/cli-book) hub!)
+Instead of handing you one giant file to paste blindly, this guide builds **`grrs-lite`** block by block—tracing **vector/buffer flow**, **why each block works**, and **exactly how naive versions break**. *(See also our multi-chapter [CLI Book Project](/projects/cli-book) hub.)*
 
-## Architecture Overview
+## Interactive Vector Pipeline
 
-A well-structured Rust CLI separates **binary entry point (`src/main.rs`)** from **testable core logic (`src/lib.rs`)**:
+Click any stage node in the SVG vector diagram below to inspect what enters/exits each stage, how vectors/buffers behave, and what failure modes guard against crashes:
 
-```text
-CLI Args -> Config::parse() -> BufReader<File> -> find_matches(reader, &mut stdout) -> Exit Code
-```
-
-Why separate `find_matches` into accepting generic `reader: impl BufRead` and `writer: impl Write`? Because unit tests can pass an in-memory `&[u8]` slice and a `Vec<u8>` output buffer **without touching real temporary files on disk**!
-
-<CargoArchitectureDiagram kind="testing" />
+<ProjectFlowDiagram project="cli-app" />
 
 Prerequisites before continuing:
-- [`Result` and `?`](/docs/error-handling/question-mark)
+- [`Result` and the `?` Operator](/docs/error-handling/question-mark)
+- [Vectors](/docs/data-structures/vectors)
 - [Testing](/docs/cargo/testing)
 
 ---
 
-## Step-by-Step Implementation
+## Project Layout & Shell Setup
 
-### Step 1: Parse Arguments Cleanly (`std::env::args`)
+```bash title="setup.sh"
+cargo new grrs-lite
+cd grrs-lite
+```
 
-Real production CLIs often use `clap` (`#[derive(Parser)]`), yet understanding raw `std::env::args()` removes all mystery first. Notice we validate and construct an owned `SearchConfig` upfront rather than indexing `args[1]` blindly (which panics!).
+Keep `src/main.rs` thin (OS args, exit codes, `BufWriter`) and place reusable search logic inside `src/lib.rs` so `cargo test` can feed in-memory byte slices (`&[u8]`) directly.
 
-### Step 2: Stream Line-by-Line Instead of `fs::read_to_string`
+```toml title="Cargo.toml"
+[package]
+name = "grrs-lite"
+version = "0.1.0"
+edition = "2024"
+```
 
-Calling `fs::read_to_string(path)` reads the **entire file into RAM**—crashing or slowing down on a 10 GB log file! Wrapping `File` in `std::io::BufReader` reuses a small internal buffer (typically 8 KB) and streams one line at a time via `.read_line(&mut line)` (preserving the heap allocation via `.clear()`!).
+---
 
-### Complete Runnable Core Logic (Testable Standalone)
+## Block-by-Block Breakdown: Why It Works & How It Breaks
 
-```rust
-// Rust 2021 — core testable logic modeled cleanly using std::io::BufRead + Write
-use std::io::{self, BufRead, Write};
+### Block 1: Argument Iterator -> Validated `SearchConfig` (`src/config.rs`)
 
+```rust title="src/config.rs"
 #[derive(Debug, PartialEq)]
-struct SearchConfig {
-    pattern: String,
-    case_insensitive: bool,
+pub struct SearchConfig {
+    pub pattern: String,
+    pub case_insensitive: bool,
 }
 
 impl SearchConfig {
-    fn from_args<I>(mut args: I) -> Result<Self, String>
+    pub fn from_args<I>(mut args: I) -> Result<Self, String>
     where
         I: Iterator<Item = String>,
     {
-        let _program = args.next(); // skip executable name
+        let _binary_name = args.next();
         let mut case_insensitive = false;
         let mut pattern = None;
 
         for arg in args {
-            if arg == "-i" || arg == "--ignore-case" {
-                case_insensitive = true;
-            } else if pattern.is_none() {
-                pattern = Some(arg);
+            match arg.as_str() {
+                "-i" | "--ignore-case" => case_insensitive = true,
+                _ if pattern.is_none() => pattern = Some(arg),
+                other => return Err(format!("unexpected extra argument: '{other}'")),
             }
         }
 
@@ -70,101 +72,204 @@ impl SearchConfig {
         }
     }
 }
+```
 
-fn find_matches<R: BufRead, W: Write>(
-    reader: R,
-    config: &SearchConfig,
+- **Why it works:** Accepting `I: Iterator<Item = String>` consumes `std::env::args()` lazily without collecting a throwaway `Vec<String>`, and validates `pattern` once upfront ("parse, don't validate"). Unit tests can simply pass `["grrs", "-i", "rust"].into_iter().map(String::from)`.
+- **How it breaks if simplified:** Writing `let args: Vec<String> = std::env::args().collect(); let pat = &args[1];` compiles cleanly and **panics immediately** (`index out of bounds: the len is 1 but the index is 1`) whenever a user runs `grrs-lite` with no arguments! Even worse, passing `&Vec<String>` down every helper leaks validation across the whole codebase.
+
+### Block 2: Bounded Streaming With Reusable Line `String` Buffer (`src/lib.rs`)
+
+Look closely at how `Vec<u8>` / `String` memory behaves inside the search loop:
+
+```rust title="src/lib.rs"
+use std::io::{self, BufRead, Write};
+
+pub fn find_matches<R: BufRead, W: Write>(
+    mut reader: R,
+    pattern: &str,
+    case_insensitive: bool,
     mut out: W,
 ) -> io::Result<usize> {
-    let mut matches = 0;
-    let needle_lower = config.pattern.to_lowercase();
+    let needle = if case_insensitive {
+        pattern.to_lowercase()
+    } else {
+        String::new()
+    };
 
-    for (idx, line_res) in reader.lines().enumerate() {
-        let line = line_res?;
-        let matched = if config.case_insensitive {
-            line.to_lowercase().contains(&needle_lower)
+    // Single reusable line buffer: capacity stays reserved across ALL lines!
+    let mut line_buf = String::new();
+    let mut line_no = 0_usize;
+    let mut matches = 0_usize;
+
+    loop {
+        line_buf.clear(); // Resets len = 0 while keeping heap capacity!
+        let bytes_read = reader.read_line(&mut line_buf)?;
+        if bytes_read == 0 {
+            break; // Clean EOF
+        }
+        line_no += 1;
+
+        let line = line_buf.trim_end_matches(['\r', '\n']);
+        let matched = if case_insensitive {
+            line.to_lowercase().contains(&needle)
         } else {
-            line.contains(&config.pattern)
+            line.contains(pattern)
         };
 
         if matched {
-            writeln!(out, "{}: {line}", idx + 1)?;
+            writeln!(out, "{line_no}: {line}")?;
             matches += 1;
         }
     }
     Ok(matches)
 }
+```
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Simulated CLI arguments + in-memory input stream:
-    let fake_args = ["grrs-lite", "-i", "rust"].into_iter().map(String::from);
-    let config = SearchConfig::from_args(fake_args)?;
+- **Vector & memory mechanics:** Under the hood, `BufReader` owns an `8 KB` internal `Vec<u8>` buffer reading disk chunks smoothly, while `line_buf` (`String`, backed by a `Vec<u8>`) allocates space for the longest line once and **reuses that same heap pointer** via `.clear()` across millions of lines!
+- **Why precomputing `needle` once works:** Lowercasing `pattern` *before* the loop saves allocating a fresh `String` per line in `-i` mode.
+- **How it breaks if naive:** Calling `fs::read_to_string(path)` or `.lines().collect::<Vec<_>>()` loads the entire file into RAM at once—crashing with OOM on a 12 GB log file! And forgetting `line_buf.clear()` before `read_line` appends every line onto `line_buf` forever, re-matching earlier lines infinitely!
 
-    let sample_file = b"Hello Ferris\nRUST is memory safe\nNo GC pauses\nLearn Rust today\n";
-    let mut output = Vec::new();
+### Block 3: Entry Point With `BufWriter<StdoutLock>` & Clean `ExitCode` (`src/main.rs`)
 
-    let count = find_matches(&sample_file[..], &config, &mut output)?;
-    print!("{}", String::from_utf8(output)?);
-    println!("Total matches: {count}");
+```rust title="src/main.rs"
+use std::io::{self, BufReader, BufWriter, Write};
+use std::process::ExitCode;
+
+fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let cfg = SearchConfig::from_args(std::env::args())?;
+
+    // Acquire global stdout lock ONCE & wrap in BufWriter to batch write syscalls
+    let stdout = io::stdout();
+    let mut out = BufWriter::new(stdout.lock());
+
+    let sample = b"Ferris builds fast CLIs\nRUST prevents data races\nLearn Rust\n";
+    let reader = BufReader::new(&sample[..]);
+    let count = find_matches(reader, &cfg.pattern, cfg.case_insensitive, &mut out)?;
+
+    out.flush()?; // Crucial: flush buffered bytes before releasing StdoutLock!
+    eprintln!("Matched {count} line(s)");
     Ok(())
+}
+
+fn main() -> ExitCode {
+    if let Err(err) = run() {
+        eprintln!("error: {err}");
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
 }
 ```
 
-### Expected Output
+- **Why it works:** `stdout.lock()` avoids re-locking stdout's global `Mutex` on every matched line, `eprintln!` routes metadata/errors to `stderr` so piped stdout (`grrs foo | wc -l`) remains uncorrupted, and `ExitCode` reports Unix failure status (`1`) cleanly.
+- **How it breaks if simplified:** Returning `Err` straight from `fn main() -> Result<...>` dumps ugly `{:?}` Debug formatting; dropping `BufWriter` without checking `.flush()?` silently swallows broken-pipe or disk-full errors on the final buffered chunk!
+
+---
+
+## Interactive Block-by-Block Explorer (`Why It Works` vs `How It Breaks`)
+
+Toggle between **Why It Works** and **How It Breaks** across all 3 blocks to inspect exact failure mechanisms and `Vec` memory behavior:
+
+<ProjectCodeWalkthrough
+  title="grrs-lite: Interactive Block Diagnosis"
+  blocks={[
+    {
+      title: "Argument Parsing",
+      filename: "src/config.rs",
+      workingCode: `pub fn parse_args<I: Iterator<Item = String>>(mut args: I) -> Result<String, &'static str> {
+    let _prog = args.next();
+    match args.next() {
+        Some(pat) if !pat.is_empty() => Ok(pat),
+        _ => Err("missing required <pattern>"),
+    }
+}`,
+      brokenCode: `pub fn parse_args_bad() -> String {
+    let args: Vec<String> = std::env::args().collect();
+    args[1].clone() // PANICS when invoked with 0 user args!
+}`,
+      whyItWorks: "Iterator::next returns Option<String>, forcing explicit handling when no pattern is supplied and avoiding an unnecessary Vec<String> heap allocation.",
+      howItBreaks: "Indexing args[1] assumes len >= 2. Running the binary without arguments triggers a runtime thread panic ('index out of bounds: the len is 1').",
+      vectorTrace: "Working: 0 heap Vec allocations; consumes OS argv directly. Broken: allocates Vec<String> on heap just to panic on bounds check."
+    },
+    {
+      title: "Reusable Line Buffer",
+      filename: "src/lib.rs",
+      workingCode: `let mut buf = String::new();
+while reader.read_line(&mut buf)? > 0 {
+    if buf.contains(pat) { writeln!(out, "{}", buf.trim_end())?; }
+    buf.clear(); // Keeps existing heap capacity, resets len = 0!
+}`,
+      brokenCode: `let mut buf = String::new();
+while reader.read_line(&mut buf)? > 0 {
+    // BUG: Forgot buf.clear()! \`buf\` grows monotonically forever
+    // and repeats EVERY prior line on every subsequent match!
+    if buf.contains(pat) { writeln!(out, "{}", buf.trim_end())?; }
+}`,
+      whyItWorks: "String::clear() zeroes `len` while retaining its heap Vec<u8> capacity. Even a 5 GB file uses only ~one line of heap RAM.",
+      howItBreaks: "read_line APPENDS bytes to the passed String. Omitting buf.clear() turns the loop quadratic in memory and corrupts output with duplicate lines.",
+      vectorTrace: "buf (ptr, len, cap): Working resets len -> 0 cleanly with fixed cap. Broken leaks O(N^2) work as Vec reallocates repeatedly."
+    },
+    {
+      title: "Locked Buffered Output",
+      filename: "src/main.rs",
+      workingCode: `let stdout = io::stdout();
+let mut out = io::BufWriter::new(stdout.lock());
+find_matches(reader, pat, &mut out)?;
+out.flush()?; // Surfaces I/O write errors explicitly!`,
+      brokenCode: `// Sends diagnostics to stdout AND ignores write errors!
+println!("Searching for {pat}...");
+let _ = io::stdout().write_all(b"match\\n");`,
+      whyItWorks: "Locking stdout once removes per-line Mutex overhead, BufWriter batches syscalls into 8 KB Vec<u8> flushes, and flush()? catches I/O failures.",
+      howItBreaks: "Writing logs to println! breaks downstream Unix pipes (`cmd | jq`), and silently ignoring Result drops write errors.",
+      vectorTrace: "BufWriter holds an 8 KB internal Vec<u8> buffer flushed in bulk instead of 1 OS syscall per line."
+    }
+  ]}
+/>
+
+---
+
+## Run & Test Locally
+
+```bash title="test_cli.sh"
+cargo test -- --nocapture
+cargo run -- -i rust
+```
+
+### Expected Output (`cargo run -- -i rust` on sample stream)
 
 ```text
-2: RUST is memory safe
-4: Learn Rust today
-Total matches: 2
+2: RUST prevents data races
+3: Learn Rust
+Matched 2 line(s)
 ```
 
 ---
 
-## Internal Working: Stdout Locking & Exit Codes
+## Exercises & Knowledge Check
 
-1. **Why Lock `std::io::stdout().lock()` in Tight Output Loops?**
-   Every `println!(...)` locks and unlocks a global `Mutex` around stdout on **each line**. Acquiring `let mut out = io::BufWriter::new(io::stdout().lock());` **once** before calling `find_matches` cuts lock overhead and batches OS write syscalls—giving multi-x throughput on large search outputs!
-2. **Clean Exit Statuses (`ExitCode`):**
-   If `main` returns `Err(e)`, Rust prints `Error: "..."` via `Debug`. Better CLI UX handles `if let Err(e) = run()` inside `main`, prints clean `Display` text to **`eprintln!`** (stderr, keeping piped stdout clean!), and returns `std::process::ExitCode::FAILURE`!
-
----
-
-## Common Mistakes
-
-1. **Printing errors to `println!` (stdout) instead of `eprintln!` (stderr):** Piping `my_cli | jq` fails if error messages pollute stdout.
-2. **Reading huge files with `fs::read_to_string`:** Always wrap `File::open` in `BufReader::new(file)` for line-oriented search tools.
-
----
-
-## Exercises & Next Steps
-
-1. Extend `find_matches` using a reusable `let mut line_buf = String::new();` + `reader.read_line(&mut line_buf)` loop instead of `reader.lines()` (which allocates a new `String` per line!).
-2. Add `-c` / `--count` flag support and write 2 unit tests using `&b"..."[..]` verifying case-sensitive vs `-i` behavior cleanly.
+1. Add a `--file <path>` flag to `SearchConfig` returning `BufReader::new(File::open(path)?)` when provided, or `BufReader::new(io::stdin().lock())` when omitted so piped stdin works too!
+2. Write two unit tests in `src/lib.rs` (`#[cfg(test)]`) verifying `find_matches` returns `Ok(0)` on empty input `&b""[..]` and respects `-i` case insensitivity.
 
 <KnowledgeCheck
-  question="Why should `find_matches` accept generic `impl BufRead` and `impl Write` parameters instead of hardcoding `File` and `println!`?"
+  question={"Why does reusing `let mut buf = String::new();` with `buf.clear()` inside a `read_line` loop outperform `for line in reader.lines()`?"}
   options={[
-    "`File` cannot implement `BufRead`",
-    "Accepting generic `BufRead` / `Write` traits works identically with real files/`StdoutLock` in `main` AND lets unit tests inject fast in-memory `&[u8]` slices and `Vec<u8>` buffers with zero disk I/O",
-    "`println!` fails to compile inside `src/lib.rs`",
-    "Generics automatically enable multithreaded search"
+    "`reader.lines()` runs single-threaded while `read_line` uses multiple threads",
+    "`reader.lines()` allocates a brand-new heap `String` on every single line of the file, whereas `buf.clear()` keeps `buf`'s existing heap buffer capacity for all lines",
+    "`read_line` skips UTF-8 validation",
+    "`reader.lines()` loads the entire file into RAM upfront"
   ]}
   answer={1}
-  explanation="Dependency injection via standard `std::io::{BufRead, Write}` traits makes CLI cores pure, deterministic, and blazingly fast to unit-test in memory."
+  explanation="Each item yielded by `BufRead::lines()` must allocate its own owned `String`. Calling `buf.clear()` and `read_line(&mut buf)` allocates once (growing only if a longer line appears) and eliminates millions of allocator calls on large files."
   conceptLink="/docs/projects/file-parser"
-  conceptLabel="Next Project: Zero-Copy File Parser"
+  conceptLabel="Next Project: Zero-Copy Config & Log Parser"
 />
-
----
-
-## Summary & Further Learning
 
 <KeyTakeaways
   items={[
-    "Split CLI binaries cleanly into `src/lib.rs` (testable logic) and `src/main.rs` (arg parsing + stderr + ExitCode).",
-    "Accept `impl BufRead` / `impl Write` so production uses `BufReader<File>` + `BufWriter<StdoutLock>` while tests use in-memory slices.",
-    "Always send errors/diagnostics to `eprintln!` (stderr) and use non-zero exit codes cleanly on failure."
+    "Validate CLI args once into an owned config struct; never blindly index `args[1]`.",
+    "Accept generic `R: BufRead` and `W: Write` in `src/lib.rs` so core logic stays fast and testable in memory.",
+    "Reuse one `String` buffer via `.clear()` + `.read_line()` to stream gigabyte files in tiny constant RAM.",
+    "Lock `stdout` once (`BufWriter::new(io::stdout().lock())`), print diagnostics to `eprintln!`, and flush explicitly."
   ]}
 />
 
-**Next Project:** [Zero-Copy File Parser](/docs/projects/file-parser) · **External Resource:** [Command Line Applications in Rust Book](https://rust-cli.github.io/book/index.html)
+**Next Project:** [Zero-Copy Config & Log Parser](/docs/projects/file-parser) · **External Resource:** [Command Line Applications in Rust](https://rust-cli.github.io/book/index.html)
