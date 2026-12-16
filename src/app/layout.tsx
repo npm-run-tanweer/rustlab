@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from 'next';
 import './globals.css';
 import { ThemeProvider } from '@/hooks/useTheme';
+import { Analytics } from '@vercel/analytics/next';
 
 const SITE_URL = 'https://rustlab.rs';
 const PAGE_TITLE = 'RustLab — Interactive Rust Learning & Documentation';
@@ -154,6 +155,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       </head>
       <body className="min-h-full flex flex-col bg-bg-primary text-text-primary">
         <ThemeProvider>{children}</ThemeProvider>
+        <Analytics />
       </body>
     </html>
   );
